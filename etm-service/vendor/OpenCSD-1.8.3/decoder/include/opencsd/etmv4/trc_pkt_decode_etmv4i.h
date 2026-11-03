@@ -35,6 +35,7 @@
 #ifndef ARM_TRC_PKT_DECODE_ETMV4I_H_INCLUDED
 #define ARM_TRC_PKT_DECODE_ETMV4I_H_INCLUDED
 
+#include <vector>
 #include "common/trc_pkt_decode_base.h"
 #include "opencsd/etmv4/trc_pkt_elem_etmv4i.h"
 #include "opencsd/etmv4/trc_cmp_cfg_etmv4.h"
@@ -129,6 +130,19 @@ private:
             return ocsd_isa_aarch64;
         return (IS == 0) ? ocsd_isa_arm : ocsd_isa_thumb2;
     }
+
+    // Experimental offline-only memo: the caller must supply immutable code images.
+    // Disabled by default. Full input state is retained (including IT state and
+    // otherwise stale output fields), so a hit reproduces the complete result.
+    struct OfflineBlockMemo {
+        bool valid = false;
+        ocsd_instr_info before, after;
+        ocsd_vaddr_t end;
+        uint32_t count, context, vmid;
+        ocsd_mem_space_acc_t space;
+    };
+    std::vector<OfflineBlockMemo> m_offline_blocks;
+    uint64_t m_offline_hits = 0, m_offline_misses = 0, m_offline_instructions = 0;
 
     // adjust instr info isa for current context element - note SF bit and current isa set by address element.
     void ctxtCalcInstrInfoISA()

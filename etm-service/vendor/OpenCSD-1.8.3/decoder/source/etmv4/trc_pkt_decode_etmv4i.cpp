@@ -37,6 +37,8 @@
 #include "opencsd/etmv4/trc_pkt_decode_etmv4i.h"
 
 #include "common/trc_gen_elem.h"
+#include <cstring>
+#include <cstdio>
 
 
 #define DCD_NAME "DCD_ETMV4"
@@ -57,8 +59,12 @@ TrcPktDecodeEtmV4I::TrcPktDecodeEtmV4I(int instIDNum)
     initDecoder();
 }
 
-TrcPktDecodeEtmV4I::~TrcPktDecodeEtmV4I()   
+TrcPktDecodeEtmV4I::~TrcPktDecodeEtmV4I()
 {
+    if (!m_offline_blocks.empty())
+        std::fprintf(stderr, "OFFLINE_BLOCK_CACHE hits=%llu misses=%llu instructions=%llu slots=4096\n",
+            (unsigned long long)m_offline_hits, (unsigned long long)m_offline_misses,
+            (unsigned long long)m_offline_instructions);
 }
 
 /*********************** implementation packet decoding interface */
@@ -259,6 +265,8 @@ ocsd_err_t TrcPktDecodeEtmV4I::onProtocolConfig()
 /************* local decode methods */
 void TrcPktDecodeEtmV4I::initDecoder()
 {
+    const char* offline = getenv("ETM_EXPERIMENT_IMMUTABLE_BLOCK_CACHE");
+    if (offline && std::strcmp(offline, "1") == 0) m_offline_blocks.resize(4096);
     // set the operational modes supported.
     m_supported_op_flags = ETMV4_SUPPORTED_DECODE_OP_FLAGS;
 
@@ -294,6 +302,7 @@ void TrcPktDecodeEtmV4I::initDecoder()
 
 void TrcPktDecodeEtmV4I::resetDecoder()
 {
+    for (auto& memo : m_offline_blocks) memo.valid = false;
     m_curr_state = NO_SYNC;
     m_timestamp = 0;
     m_context_id = 0;              
@@ -2019,6 +2028,30 @@ ocsd_err_t TrcPktDecodeEtmV4I::traceInstrToWP(instr_range_t &range, WP_res_t &WP
 
     WPRes = WP_NOT_FOUND;
 
+    OfflineBlockMemo* memo = nullptr;
+    ocsd_instr_info before;
+    const auto space = getCurrMemSpace();
+    // Address-matched exception/Q walks keep the original path; only an ordinary
+    // successful straight-line walk ending at a waypoint can be memoized.
+    if (!traceToAddrNext && !m_offline_blocks.empty())
+    {
+        memo = &m_offline_blocks[(m_instr_info.instr_addr >> 1) & 4095];
+        if (memo->valid && memo->space == space && memo->context == m_context_id &&
+            memo->vmid == m_vmid_id &&
+            std::memcmp(&memo->before, &m_instr_info, sizeof(m_instr_info)) == 0)
+        {
+            ++m_offline_hits;
+            m_offline_instructions += memo->count;
+            m_instr_info = memo->after;
+            range.en_addr = memo->end;
+            range.num_instr = memo->count;
+            WPRes = WP_FOUND;
+            return OCSD_OK;
+        }
+        ++m_offline_misses;
+        std::memcpy(&before, &m_instr_info, sizeof(before));
+    }
+
     while(WPRes == WP_NOT_FOUND)
     {
         // start off by reading next opcode;
@@ -2071,6 +2104,17 @@ ocsd_err_t TrcPktDecodeEtmV4I::traceInstrToWP(instr_range_t &range, WP_res_t &WP
     }
     // update the range decoded address in the output packet.
     range.en_addr = m_instr_info.instr_addr;
+    if (memo && err == OCSD_OK && WPRes == WP_FOUND)
+    {
+        std::memcpy(&memo->before, &before, sizeof(before));
+        memo->after = m_instr_info;
+        memo->end = range.en_addr;
+        memo->count = range.num_instr;
+        memo->space = space;
+        memo->context = m_context_id;
+        memo->vmid = m_vmid_id;
+        memo->valid = true;
+    }
     return err;
 }
 
