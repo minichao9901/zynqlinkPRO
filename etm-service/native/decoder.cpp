@@ -14,6 +14,8 @@
 #include <vector>
 #include <stdexcept>
 #include <iomanip>
+#include <chrono>
+#include <limits>
 
 #include "decoder_sink.hpp"
 
@@ -237,6 +239,8 @@ private:
 static ocsd_trace_protocol_t packet_protocol = OCSD_PROTOCOL_ETMV4I;
 static bool binary_mode = false;
 static Sink* direct_sink = nullptr;
+static StreamSource* stream_source = nullptr;
+static size_t stream_chunk_bytes = 0;
 static BinaryWriter binary_writer;
 
 static ocsd_datapath_resp_t element(const void *, ocsd_trc_index_t index, uint8_t id, const ocsd_generic_trace_elem *e) {
@@ -319,6 +323,7 @@ int run(int argc,char **argv) {
         uint32_t regs[11]={0}; std::string value;
         if(!(config>>value)) throw std::runtime_error("Missing protocol/register");
         const bool v3=value=="ETMv3";
+        packet_protocol = v3 ? OCSD_PROTOCOL_ETMV3 : OCSD_PROTOCOL_ETMV4I;
         unsigned reg_first=0;
         if(!v3) { regs[0]=std::stoul(value,0,0); reg_first=1; }
         for(unsigned i=reg_first;i<(v3?4u:11u);i++) { if(!(config>>value)) throw std::runtime_error("Missing register"); regs[i]=std::stoul(value,0,0); }
@@ -347,10 +352,27 @@ int run(int argc,char **argv) {
             check(ocsd_dt_add_buffer_mem_acc(tree,address,OCSD_MEM_SPACE_ANY,images.back().data(),(uint32_t)images.back().size()));
         }
         if (binary_mode) binary_writer.open(binary_path, v3 ? 2u : 1u);
-        const auto raw=read(trace_path); uint32_t done=0;
-        auto response=ocsd_dt_process_data(tree,OCSD_OP_DATA,0,(uint32_t)raw.size(),raw.data(),&done);
-        if(response>=OCSD_RESP_FATAL_NOT_INIT || done!=raw.size()) throw std::runtime_error("Decode stopped at "+std::to_string(done)+" / "+std::to_string(raw.size())+" response "+std::to_string((int)response));
-        response=ocsd_dt_process_data(tree,OCSD_OP_EOT,done,0,0,0);
+        uint32_t done=0;
+        if (stream_source) {
+            std::vector<uint8_t> raw(stream_chunk_bytes);
+            while (const size_t count = stream_source->read(raw.data(), raw.size())) {
+                if (count > raw.size() || count > std::numeric_limits<uint32_t>::max()-done)
+                    throw std::runtime_error("Streaming input exceeds experiment size limit");
+                uint32_t used=0;
+                const auto started=std::chrono::steady_clock::now();
+                auto response=ocsd_dt_process_data(tree,OCSD_OP_DATA,done,(uint32_t)count,raw.data(),&used);
+                if(response>=OCSD_RESP_FATAL_NOT_INIT || used!=count)
+                    throw std::runtime_error("Streaming decode stopped at "+std::to_string(done+used));
+                done+=used;
+                stream_source->consumed(used,std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count());
+            }
+        } else {
+            const auto raw=read(trace_path);
+            if (raw.size()>std::numeric_limits<uint32_t>::max()) throw std::runtime_error("Input exceeds decoder status limit");
+            auto response=ocsd_dt_process_data(tree,OCSD_OP_DATA,0,(uint32_t)raw.size(),raw.data(),&done);
+            if(response>=OCSD_RESP_FATAL_NOT_INIT || done!=raw.size()) throw std::runtime_error("Decode stopped at "+std::to_string(done)+" / "+std::to_string(raw.size())+" response "+std::to_string((int)response));
+        }
+        auto response=ocsd_dt_process_data(tree,OCSD_OP_EOT,done,0,0,0);
         if(response>=OCSD_RESP_FATAL_NOT_INIT) throw std::runtime_error("Decoder end-of-trace error");
         char error[4096]={0}; uint8_t chan=0; ocsd_trc_index_t index=0;
         auto code=ocsd_get_last_err(&index,&chan,error,sizeof(error));
@@ -375,6 +397,15 @@ int decode(const std::string& trace, const std::string& config, Sink& sink) {
     const int result = run(3, args);
     direct_sink = nullptr;
     return result;
+}
+int decode_stream(const std::string& config, Sink& sink, StreamSource& source, size_t maximum_chunk_bytes) {
+    if (!maximum_chunk_bytes || maximum_chunk_bytes>(16u<<20) || direct_sink || stream_source) return 2;
+    struct Reset {
+        ~Reset() { stream_source=nullptr; stream_chunk_bytes=0; direct_sink=nullptr; }
+    } reset;
+    stream_source=&source;
+    stream_chunk_bytes=maximum_chunk_bytes;
+    return decode("<offline-stream>",config,sink);
 }
 } // namespace etm_decode
 #ifndef ETM_DECODER_LIBRARY

@@ -63,6 +63,7 @@ struct NativeImage {
     std::string sha;
     csh decoder = 0;
     double parse_seconds = 0, static_seconds = 0;
+    bool addresses_prepared = false;
     static void need(bool b, const char *message) {
         if (!b)
             fail(kExitInput, message);
@@ -402,6 +403,7 @@ struct NativeImage {
         }
     }
     void prepare_addresses() {
+        if (addresses_prepared) return;
         for (const auto &f : functions) {
             auto data = read(f.address, f.size);
             cs_insn *instructions = nullptr;
@@ -419,6 +421,7 @@ struct NativeImage {
             }
             cs_free(instructions, count);
         }
+        addresses_prepared = true;
     }
     bool predicate(uint64_t pc) {
         if (known.count(pc))

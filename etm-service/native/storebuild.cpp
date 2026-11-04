@@ -48,6 +48,8 @@
 #include <numeric>
 #include <atomic>
 #include <mutex>
+#include <condition_variable>
+#include <exception>
 #include "../vendor/nlohmann-json-3.11.3/json.hpp"
 #include <capstone/capstone.h>
 #include <libdwarf.h>
@@ -1723,6 +1725,33 @@ class Tracker {
     Tracker() { root_.name = "已恢复执行区间"; }
     void set_observer(StackObserver* observer) { observer_ = observer; }
     void set_analysis(bool enabled) { analysis_enabled_ = enabled; }
+    // Experimental online reducer: exactly the linear fast path below, applied
+    // to a prevalidated same-function / same-source-location span. Cold sites
+    // and every call/return/context transition keep the ordinary path.
+    bool feed_linear_span(const std::string& function, uint32_t site_id,
+                          uint64_t count, uint64_t unknown, uint64_t not_taken,
+                          uint64_t last_pc, uint32_t last_size, uint8_t last_executed,
+                          uint8_t last_flow, uint64_t cycles) {
+        static const std::string unknown_function="(未知函数)";
+        const std::string& fn=function.empty()?unknown_function:function;
+        if (!analysis_enabled_ || has_expected_ || !previous_.valid || previous_.flow!=kFlowLinear
+            || previous_.function!=function || stack_.empty() || stack_.back().function!=fn
+            || !path_nodes_valid_ || site_id>=site_stat_.size() || site_stat_[site_id]<0
+            || site_hotspot_[site_id]<0 || !count) return false;
+        const auto stat_id=size_t(site_stat_[site_id]);
+        auto& stat=stats_[stat_id];auto& hot=hotspots_[size_t(site_hotspot_[site_id])];
+        stat.instructions+=count;stat.known_executed+=count-unknown-not_taken;
+        stat.unknown_execution+=unknown;stat.not_taken+=not_taken;
+        if(cycles){stat.self_cycles+=cycles;++stat.cycle_ranges;}
+        root_.value+=count;root_.value_cycles+=cycles;
+        for(auto* node:path_nodes_){node->value+=count;node->value_cycles+=cycles;}
+        auto* leaf=path_nodes_.empty()?&root_:path_nodes_.back();leaf->self+=count;leaf->self_cycles+=cycles;
+        hot.records+=count;hot.unknown+=unknown;hot.cycles+=cycles;
+        if(cycles)for(const auto& frame:stack_)statistics(frame.function).total_cycles+=cycles;
+        previous_.pc=last_pc;previous_.size=last_size;previous_.executed=last_executed;
+        previous_.flow=last_flow;previous_.function_stat=uint32_t(stat_id);
+        return true;
+    }
     void clear_all(bool clear_expected = true) {
         stack_.clear();
         contexts_.clear();
@@ -4022,12 +4051,17 @@ std::string meta_json(const BuildOutput& output,
 
 #include "complete_store.hpp"
 #include "native_query.hpp"
+#include "stream_experiment.hpp"
 
 }  // namespace
 
 int main_utf8(int argc, char** argv) {
     std::ios::sync_with_stdio(false);
     try {
+        if (argc>=2 && std::string(argv[1])=="stream-experiment")
+            return stream_experiment_command(argc,argv,false);
+        if (argc>=2 && std::string(argv[1])=="stream-full-reference")
+            return stream_experiment_command(argc,argv,true);
         if (argc < 2) {
             std::cerr << "用法：etm_storebuild --version | prescan ... | diagnose ...\n";
             return kExitUsage;

@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <cstddef>
 #include <string>
 namespace etm_decode {
 struct ElemView {
@@ -31,4 +32,13 @@ struct Sink {
     virtual void status(uint32_t, int, const char*, const char*) = 0;
 };
 int decode(const std::string& trace, const std::string& config, Sink& sink);
+// Experimental offline replay source. One persistent OpenCSD tree per call;
+// read()==0 is the sole end-of-stream, never an arbitrary chunk boundary.
+struct StreamSource {
+    virtual ~StreamSource() = default;
+    virtual size_t read(uint8_t* destination, size_t capacity) = 0;
+    virtual void consumed(size_t bytes, double decode_seconds) = 0;
+};
+int decode_stream(const std::string& config, Sink& sink, StreamSource& source,
+                  size_t maximum_chunk_bytes);
 }
