@@ -11,4 +11,4 @@
 
 这里的旧包和结果是带时间的快照，不是当前bridge交付，也不表示当前板上配对。main旧文档中的已移除worktree路径同样为历史记录；如需对拍，需在新目录取回固定tag，不能未经用户新需求恢复已暂停研究。
 
-main的HEAD、索引和工作文件均未改动；本归档提交建立在旧HTML构建的detached HEAD上，只由tag保留，不合入main。完整清理结果见 `cleanup.json`。
+本清理没有切换、提交或回退main，也没有写入主目录工作文件；另一会话在清理前推进main到ce4c150，按实际保护快照保留。本归档提交建立在旧HTML构建的detached HEAD上，只由tag保留，不合入main。完整清理结果见 `cleanup.json`。
