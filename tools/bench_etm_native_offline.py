@@ -33,7 +33,11 @@ def main():
                    help='Explicit reference/native index selection; omitted uses product default')
     p.add_argument('--storebuild', type=Path, help='Pinned native builder for offline baseline measurements only')
     p.add_argument('--block-cache-modes', default='', help='Experimental immutable-image ETMv4 block cache, one 0/1 per trial')
+    p.add_argument('--page-cache-modes', default='', help='Experimental ETMv3 immutable page cache, one 0/1 per trial')
     a=p.parse_args()
+    page_modes=a.page_cache_modes.split(',') if a.page_cache_modes else []
+    if page_modes and (len(page_modes)!=a.repeat or any(m not in ('0','1') for m in page_modes)):
+        p.error('page-cache-modes requires one 0/1 per trial')
     block_modes=a.block_cache_modes.split(',') if a.block_cache_modes else []
     if block_modes and (len(block_modes)!=a.repeat or any(m not in ('0','1') for m in block_modes)):
         p.error('block-cache-modes requires one 0/1 per trial')
@@ -95,6 +99,7 @@ def main():
         try:
             assert api('offline-benchmark-identity')['identity']==identity, 'benchmark request reached a different runtime'
             for trial in range(1,a.repeat+1):
+                if page_modes:os.environ['ETM_EXPERIMENT_ETMV3_PAGE_CACHE']=page_modes[trial-1]
                 if block_modes:os.environ['ETM_EXPERIMENT_IMMUTABLE_BLOCK_CACHE']=block_modes[trial-1]
                 if tracker_modes:os.environ['ETM_SHARED_TRACKER']=tracker_modes[trial-1]
                 sid=f'record-native-1s-r{trial}-{secrets.token_hex(4)}';folder=backend.RECORDS/sid;folder.mkdir()
@@ -122,7 +127,7 @@ def main():
                 if 'captureStart' in old:assert decoded.get('captureStart')==old['captureStart'], 'capture entry index differs'
                 for k,v in old['quality'].items():
                     if k in decoded['quality']:assert decoded['quality'][k]==v,(k,v,decoded['quality'][k])
-                row={'blockCacheMode':os.environ.get('ETM_EXPERIMENT_IMMUTABLE_BLOCK_CACHE','0'),'trial':trial,'trackerMode':os.environ.get('ETM_SHARED_TRACKER','1'),'record':sid,'completeProcessingWallSeconds':wall,'state':state['state'],
+                row={'pageCacheMode':os.environ.get('ETM_EXPERIMENT_ETMV3_PAGE_CACHE','0'),'blockCacheMode':os.environ.get('ETM_EXPERIMENT_IMMUTABLE_BLOCK_CACHE','0'),'trial':trial,'trackerMode':os.environ.get('ETM_SHARED_TRACKER','1'),'record':sid,'completeProcessingWallSeconds':wall,'state':state['state'],
                      'summaryMatchesLegacy':True,'sharedQualityMatchesLegacy':True,'summary':decoded['summary'],
                      'quality':decoded['quality'],'performance':json.loads((folder/'decode-performance.json').read_text(encoding='utf8')),
                      'files':{str(f.relative_to(folder)):f.stat().st_size for f in folder.rglob('*') if f.is_file()},

@@ -15,7 +15,7 @@ void stream_digest_row(std::vector<uint8_t>& bytes, uint32_t pc, uint8_t state, 
     std::memcpy(bytes.data()+start+5,&cycles,8);
 }
 
-class StreamStatistics final : public NativeVisitor {
+template<bool Fast> class StreamStatisticsT final : public NativeVisitor {
 public:
     NativeImage& image;
     Tracker tracker;
@@ -38,15 +38,71 @@ public:
     uint32_t pending_offset=0, pending_cycles=0;
     uint8_t pending_executed=0;
     std::vector<uint8_t> digest_bytes;
+    std::vector<std::unique_ptr<Plan*[]>> dense_pages;
+    struct Group { std::vector<Plan*> parts; Plan merged; };
+    std::unordered_map<uint64_t,std::vector<std::unique_ptr<Group>>> groups;
+    bool fuse_groups=false;
+    size_t group_count=0;
+    uint64_t pending_hash=1469598103934665603ull;
 
-    StreamStatistics(NativeImage& img,bool digest) : image(img),digest_enabled(digest) {}
+
+    StreamStatisticsT(NativeImage& img,bool digest) : image(img),digest_enabled(digest) {
+        if constexpr(!Fast)return; // Keep the ETMv4 hot path compiled without the new cache branches.
+        const char* dense=std::getenv("ETM_EXPERIMENT_STREAM_DENSE_SITES");
+        if(dense && std::strcmp(dense,"1")==0)dense_pages.resize(32768);
+        const char* fuse=std::getenv("ETM_EXPERIMENT_STREAM_GROUP_PLANS");
+        fuse_groups=fuse && std::strcmp(fuse,"1")==0;
+    }
+    static void prepare_plan(Plan& value) {
+        value.unknown_prefix.push_back(0);
+        for(auto* site:value.entries)value.unknown_prefix.push_back(value.unknown_prefix.back()+(site->entry.predicated!=0));
+        for(size_t n=0;n<value.entries.size();) {
+            size_t end=n+1;const auto& first=*value.entries[n];
+            const bool linear=first.entry.flow==kFlowLinear;
+            if(linear)while(end<value.entries.size()) {
+                const auto& next=*value.entries[end];
+                if(first.function!=next.function || first.file!=next.file
+                    || first.entry.flags!=next.entry.flags || first.entry.line!=next.entry.line)break;
+                ++end;if(next.entry.flow!=kFlowLinear)break;
+            }
+            value.spans.push_back({n,end-n,linear});n=end;
+        }
+    }
+    Plan& group_plan() {
+        auto& bucket=groups[pending_hash];
+        for(auto& group:bucket) {
+            if(group->parts.size()!=pending.size())continue;
+            bool same=true;
+            for(size_t n=0;n<pending.size();++n)if(group->parts[n]!=pending[n].plan){same=false;break;}
+            if(same)return group->merged;
+        }
+        if(group_count>=65536)fail(kExitIo,"Experimental composite-plan limit exceeded");
+        auto group=std::make_unique<Group>();
+        for(auto part:pending) {
+            group->parts.push_back(part.plan);
+            group->merged.entries.insert(group->merged.entries.end(),part.plan->entries.begin(),part.plan->entries.end());
+        }
+        prepare_plan(group->merged);bucket.push_back(std::move(group));++group_count;
+        return bucket.back()->merged;
+    }
     Plan& plan(uint64_t start,uint64_t end,uint32_t payload) {
         if (start>UINT32_MAX || end>UINT32_MAX || end<=start || !payload)
             fail(kExitInput,"Invalid online code range");
+        Plan** dense_slot=nullptr;
+        if constexpr(Fast) if(payload==1 && !(start&1) && !dense_pages.empty()) {
+            auto& page=dense_pages[size_t(start>>17)];
+            if(!page)page.reset(new Plan*[65536]());
+            dense_slot=&page[(start>>1)&65535];
+            if(*dense_slot) {
+                const auto& entry=(*dense_slot)->entries.front()->entry;
+                if(uint64_t(entry.pc)+entry.size==end)return **dense_slot;
+            }
+        }
         const uint64_t key=(start<<32)|end;
         auto found=plans.find(key);
         if(found!=plans.end()) {
             if(found->second.entries.size()!=payload)fail(kExitConsistency,"Online payload mismatch");
+            if(dense_slot)*dense_slot=&found->second;
             return found->second;
         }
         if(plans.size()>=65536)fail(kExitIo,"Experimental online range limit exceeded");
@@ -74,21 +130,12 @@ public:
             value.entries.push_back(&it->second);pc+=it->second.entry.size;
         }
         if(pc!=end || value.entries.size()!=payload)fail(kExitConsistency,"Online static range mismatch");
-        value.unknown_prefix.push_back(0);
-        for(auto* site:value.entries)value.unknown_prefix.push_back(value.unknown_prefix.back()+(site->entry.predicated!=0));
-        for(size_t n=0;n<value.entries.size();) {
-            size_t end=n+1;const auto& first=*value.entries[n];
-            const bool linear=first.entry.flow==kFlowLinear;
-            if(linear)while(end<value.entries.size()) {
-                const auto& next=*value.entries[end];
-                if(first.function!=next.function || first.file!=next.file
-                    || first.entry.flags!=next.entry.flags || first.entry.line!=next.entry.line)break;
-                ++end;if(next.entry.flow!=kFlowLinear)break;
-            }
-            value.spans.push_back({n,end-n,linear});n=end;
-        }
-        return plans.emplace(key,std::move(value)).first->second;
+        prepare_plan(value);
+        auto& result=plans.emplace(key,std::move(value)).first->second;
+        if(dense_slot)*dense_slot=&result;
+        return result;
     }
+
     void on_range(uint32_t offset,uint64_t start,uint64_t end,uint32_t payload,uint8_t tail,uint32_t cycles) override {
         if(digest_enabled)transcript.on_range(offset,start,end,payload,tail,cycles);
         ++ranges;
@@ -98,7 +145,8 @@ public:
             if(offset!=pending_offset || code!=0 || pending_cycles)flush();
         }
         auto& current=plan(start,end,payload);
-        if(pending.empty())pending_offset=offset;
+        if(pending.empty()){pending_offset=offset;if constexpr(Fast)pending_hash=1469598103934665603ull;}
+        if constexpr(Fast)if(fuse_groups)pending_hash=(pending_hash^uint64_t(reinterpret_cast<uintptr_t>(&current)))*1099511628211ull;
         pending.push_back({&current});pending_executed=tail;pending_cycles=cycles;
         deferred_peak=std::max<uint64_t>(deferred_peak,pending.size());
         if(pending.size()>1000000)fail(kExitIo,"Online pending-range limit exceeded");
@@ -120,6 +168,9 @@ public:
     void flush() {
         if(pending.empty())return;
         digest_bytes.clear();++runs;
+        if constexpr(Fast)if(fuse_groups && pending.size()>1) {
+            auto& merged=group_plan();pending.clear();pending.push_back({&merged});
+        }
         for(size_t segment=0;segment<pending.size();++segment) {
             auto& current=*pending[segment].plan;
             const auto& entries=current.entries;
@@ -168,15 +219,16 @@ public:
     }
     Json site_json() const {
         std::map<uint32_t,std::array<uint64_t,5>> counts;
-        for(const auto& pair:plans) {
-            const auto& plan=pair.second;
+        auto aggregate=[&](const Plan& plan) {
             for(const auto* site:plan.entries) {
                 auto& row=counts[site->entry.pc];row[0]+=plan.occurrences;
                 row[site->entry.predicated?3:1]+=plan.occurrences;
             }
             auto& last=counts[plan.entries.back()->entry.pc];
             last[1]-=plan.tail_not_taken;last[2]+=plan.tail_not_taken;last[4]+=plan.tail_cycles;
-        }
+        };
+        for(const auto& pair:plans)aggregate(pair.second);
+        if constexpr(Fast)for(const auto& pair:groups)for(const auto& group:pair.second)aggregate(group->merged);
         Json result=Json::array();
         for(const auto& pair:counts) { const auto& c=pair.second;
             result.push_back(Json::array({pair.first,c[0],c[1],c[2],c[3],c[4]})); }
@@ -184,17 +236,19 @@ public:
     }
 };
 
+using StreamStatistics=StreamStatisticsT<false>;
+
 // Bounded scalar diagnostics; unlike DirectSink, no ever-growing event/fault list.
-class StreamDecodeSink final : public etm_decode::Sink {
+template<class Statistics> class StreamDecodeSink final : public etm_decode::Sink {
 public:
-    StreamStatistics& statistics;
+    Statistics& statistics;
     uint64_t packets=0,elements=0,range_instructions=0,cycle_elements=0,cycle_sum=0;
     uint64_t exceptions=0,gaps=0,boundaries=0,invalid=0,overflow=0,unsync=0;
     uint64_t covered=0,overlap=0,packet_end=0,unsync_bytes=0;
     uint32_t protocol;
     std::map<uint16_t,uint64_t> types;
     Json status_json;
-    explicit StreamDecodeSink(StreamStatistics& stats,bool v3):statistics(stats),protocol(v3?2:1) {}
+    explicit StreamDecodeSink(Statistics& stats,bool v3):statistics(stats),protocol(v3?2:1) {}
     void packet(uint64_t offset,uint32_t type,uint32_t size,const uint8_t* raw) override {
         ++packets;
         overlap+=std::min<uint64_t>(size,packet_end>offset?packet_end-offset:0);
@@ -232,7 +286,7 @@ public:
     }
 };
 
-class SimulatedTraceSource final : public etm_decode::StreamSource {
+template<class Statistics> class SimulatedTraceSource final : public etm_decode::StreamSource {
 public:
     using Clock=std::chrono::steady_clock;
     struct Chunk { std::vector<uint8_t> data; uint64_t end; double due; };
@@ -250,13 +304,13 @@ public:
     uint64_t chunk_count=0,snapshots=0,snapshot_bytes=0;
     size_t irregular_seed=0;
     bool snapshot_analysis;
-    StreamStatistics& statistics;
+    Statistics& statistics;
     Clock::time_point started;
     std::ofstream snapshots_out;
     std::vector<double> latencies;
     Json first_snapshot,last_snapshot;
     explicit SimulatedTraceSource(const std::string& input,uint32_t repeat,size_t chunk,uint64_t cap,double bytes_per_second,
-                                  double snapshot_ms,bool full_snapshot,bool irregular,StreamStatistics& stats,const fs::path& out)
+                                  double snapshot_ms,bool full_snapshot,bool irregular,Statistics& stats,const fs::path& out)
         : capacity(cap),chunk_bytes(chunk),rate(bytes_per_second),snapshot_interval(snapshot_ms/1000.0),
           snapshot_analysis(full_snapshot),statistics(stats) {
         std::ifstream in(file_path(input),std::ios::binary|std::ios::ate);
@@ -378,7 +432,7 @@ public:
             {"p99LatencySeconds",percentile(.99)},{"lastLatencySeconds",last_latency},
             {"maxProducerLatenessSeconds",max_source_lateness},{"snapshotCount",snapshots},
             {"snapshotRenderedBytes",snapshot_bytes},{"firstSnapshot",first_snapshot},{"lastSnapshot",last_snapshot},
-            {"rangePlans",statistics.plans.size()},{"staticSites",statistics.sites.size()},
+            {"rangePlans",statistics.plans.size()},{"compositePlans",statistics.group_count},{"staticSites",statistics.sites.size()},
             {"maxDeferredSegments",statistics.deferred_peak},{"rssBytes",peak_rss_bytes()}};
     }
 };
@@ -455,9 +509,12 @@ int stream_experiment_command(int argc,char** argv,bool oracle) {
         result.update(stream_oracle(trace_path,config,image,aggregate));
         result["referenceSeconds"]=seconds_since(setup_started);
     } else {
-        StreamStatistics stats(image,digest);StreamDecodeSink sink(stats,metadata.at("config").at("protocol")=="ETMv3");
+        const bool etmv3=metadata.at("config").at("protocol")=="ETMv3";
+        auto run_case=[&](auto specialization) {
+        constexpr bool fast=decltype(specialization)::value;
+        StreamStatisticsT<fast> stats(image,digest);StreamDecodeSink<decltype(stats)> sink(stats,etmv3);
         const double rate=seconds>0?double(fs::file_size(file_path(trace_path)))/seconds:0;
-        SimulatedTraceSource source(trace_path,repeat,chunk,capacity,rate,snapshot_ms,full_snapshots,irregular,stats,out);
+        SimulatedTraceSource<decltype(stats)> source(trace_path,repeat,chunk,capacity,rate,snapshot_ms,full_snapshots,irregular,stats,out);
         source.start();const int code=etm_decode::decode_stream(config,sink,source,chunk);
         stats.flush();source.stop();
         result["metrics"]=source.metrics();result["decodeExitCode"]=code;
@@ -465,6 +522,8 @@ int stream_experiment_command(int argc,char** argv,bool oracle) {
         result["analysis"]=Json::parse(stats.tracker.analysis_json());result["pcStatistics"]=stats.site_json();
         if(digest) { result["callbackSHA256"]=stats.transcript.hash.hex_digest();result["executionSHA256"]=stats.execution.hex_digest(); }
         result["complete"]=code==0 && source.processed==source.total && !source.queue_overflow;
+        };
+        if(etmv3)run_case(std::true_type{});else run_case(std::false_type{});
     }
     std::ofstream output(out/"result.json",std::ios::binary);output<<result.dump(2)<<'\n';output.close();
     if(!output)fail(kExitIo,"Cannot write offline streaming result");

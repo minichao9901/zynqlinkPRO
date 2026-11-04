@@ -34,6 +34,8 @@
 
 #ifndef ARM_OCSD_CODE_FOLLOWER_H_INCLUDED
 #define ARM_OCSD_CODE_FOLLOWER_H_INCLUDED
+#include <memory>
+#include <vector>
 
 #include "opencsd/ocsd_if_types.h"
 #include "opencsd/trc_pkt_types.h"
@@ -109,6 +111,17 @@ private:
     ocsd_err_t decodeSingleOpCode();      //!< decode single opcode address from current m_inst_info packet
 
     ocsd_instr_info m_instr_info;
+    // Opt-in research cache for immutable Cortex-M Thumb code buffers. A page
+    // covers 128 KiB of addresses, indexed directly at halfword granularity.
+    struct OfflineSlot {
+        uint32_t next, opcode;
+        uint16_t type, subtype;
+        uint8_t size, next_isa, conditional, link;
+        bool valid = false;
+    };
+    std::vector<std::unique_ptr<OfflineSlot[]>> m_offline_pages;
+    uint64_t m_offline_hits = 0, m_offline_misses = 0;
+    void invalidateOfflinePages();
 
     ocsd_vaddr_t m_st_range_addr;   //!< start of excuted range - inclusive address.
     ocsd_vaddr_t m_en_range_addr;   //!< end of executed range - exclusive address.
@@ -134,11 +147,13 @@ private:
 //*********** setup API
 inline void OcsdCodeFollower::setArchProfile(const ocsd_arch_profile_t profile)
 {
+    if(m_instr_info.pe_type.arch!=profile.arch || m_instr_info.pe_type.profile!=profile.profile)invalidateOfflinePages();
     m_instr_info.pe_type = profile;
 }
 
 inline void OcsdCodeFollower::setMemSpaceAccess(const ocsd_mem_space_acc_t mem_acc_rule)
 {
+    if(m_mem_acc_rule!=mem_acc_rule)invalidateOfflinePages();
     m_mem_acc_rule = mem_acc_rule;
 }
 
@@ -149,6 +164,7 @@ inline const ocsd_mem_space_acc_t OcsdCodeFollower::getMemSpaceAccess() const
 
 inline void  OcsdCodeFollower::setMemSpaceCSID(const uint8_t csid)
 {
+    if(m_mem_space_csid!=csid)invalidateOfflinePages();
     m_mem_space_csid = csid;
 }
 
@@ -159,6 +175,7 @@ inline void OcsdCodeFollower::setISA(const ocsd_isa isa)
 
 inline void OcsdCodeFollower::setDSBDMBasWP()
 {
+    if(!m_instr_info.dsb_dmb_waypoints)invalidateOfflinePages();
     m_instr_info.dsb_dmb_waypoints = 1;
 }
 

@@ -34,9 +34,14 @@
  */ 
 
 #include "common/ocsd_code_follower.h"
+#include <cstdlib>
+#include <cstring>
+#include <cstdio>
 
 OcsdCodeFollower::OcsdCodeFollower()
 {
+    const char* enabled=std::getenv("ETM_EXPERIMENT_ETMV3_PAGE_CACHE");
+    if(enabled && std::strcmp(enabled,"1")==0)m_offline_pages.resize(32768);
     m_instr_info.pe_type.arch = ARCH_UNKNOWN;
     m_instr_info.pe_type.profile = profile_Unknown;
     m_instr_info.isa = ocsd_isa_unknown;
@@ -49,6 +54,7 @@ OcsdCodeFollower::OcsdCodeFollower()
     m_pMemAccess = 0;
     m_pIDecode = 0;
     m_mem_space_csid = 0;
+    m_mem_acc_rule = OCSD_MEM_SPACE_ANY;
     m_st_range_addr =  m_en_range_addr = m_next_addr = 0;
     m_b_next_valid = false;
     m_b_nacc_err = false;
@@ -56,10 +62,18 @@ OcsdCodeFollower::OcsdCodeFollower()
 
 OcsdCodeFollower::~OcsdCodeFollower()
 {
+    if(!m_offline_pages.empty())std::fprintf(stderr,"ETMV3_PAGE_CACHE hits=%llu misses=%llu slotBytes=%zu\n",
+        (unsigned long long)m_offline_hits,(unsigned long long)m_offline_misses,sizeof(OfflineSlot));
+}
+
+void OcsdCodeFollower::invalidateOfflinePages()
+{
+    for(auto& page:m_offline_pages)page.reset();
 }
 
 void OcsdCodeFollower::initInterfaces(componentAttachPt<ITargetMemAccess> *pMemAccess, componentAttachPt<IInstrDecode> *pIDecode)
 {
+    invalidateOfflinePages();
     m_pMemAccess = pMemAccess;
     m_pIDecode = pIDecode;
 }
@@ -105,6 +119,32 @@ ocsd_err_t OcsdCodeFollower::followSingleAtom(const ocsd_vaddr_t addrStart, cons
         return err;
 
     m_en_range_addr = m_st_range_addr = m_instr_info.instr_addr = addrStart;
+    OfflineSlot* slot=nullptr;
+    if(!m_offline_pages.empty() && addrStart<=0xFFFFFFFAull && !(addrStart&1) &&
+        m_instr_info.pe_type.profile==profile_CortexM && m_instr_info.isa==ocsd_isa_thumb2 &&
+        !m_instr_info.track_it_block)
+    {
+        auto& page=m_offline_pages[size_t(addrStart>>17)];
+        if(!page)page.reset(new OfflineSlot[65536]);
+        slot=&page[(addrStart>>1)&65535];
+        if(slot->valid)
+        {
+            ++m_offline_hits;
+            m_instr_info.opcode=slot->opcode;
+            m_instr_info.instr_size=slot->size;
+            m_instr_info.type=static_cast<ocsd_instr_type>(slot->type);
+            m_instr_info.sub_type=static_cast<ocsd_instr_subtype>(slot->subtype);
+            m_instr_info.next_isa=static_cast<ocsd_isa>(slot->next_isa);
+            m_instr_info.is_conditional=slot->conditional;
+            m_instr_info.is_link=slot->link;
+            if(m_instr_info.type==OCSD_INSTR_BR)m_instr_info.branch_addr=slot->next;
+            m_en_range_addr=addrStart+slot->size;
+            m_next_addr=A==ATOM_E?slot->next:m_en_range_addr;
+            m_b_next_valid=!(A==ATOM_E && m_instr_info.type==OCSD_INSTR_BR_INDIRECT);
+            return OCSD_OK;
+        }
+        ++m_offline_misses;
+    }
     err = decodeSingleOpCode();
    
     if(err != OCSD_OK)
@@ -129,6 +169,13 @@ ocsd_err_t OcsdCodeFollower::followSingleAtom(const ocsd_vaddr_t addrStart, cons
         if(A == ATOM_E) // executed indirect branch
             m_b_next_valid = false;
         break;
+    }
+    if(slot) {
+        slot->next=uint32_t(m_instr_info.type==OCSD_INSTR_BR?m_instr_info.branch_addr:m_en_range_addr);
+        slot->opcode=m_instr_info.opcode;slot->size=m_instr_info.instr_size;
+        slot->type=uint16_t(m_instr_info.type);slot->subtype=uint16_t(m_instr_info.sub_type);
+        slot->next_isa=uint8_t(m_instr_info.next_isa);slot->conditional=m_instr_info.is_conditional;
+        slot->link=m_instr_info.is_link;slot->valid=true;
     }
     return err;
 }
