@@ -15,7 +15,7 @@ ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'etm-service/tools'))
 from flame_html import build_data, export_compact_html, export_html
 from flame_svg import make_frames
-from paired_flame_html import check_pair, load_offset_index
+from paired_flame_html import check_pair, load_offset_index, load_paired_source
 
 
 class View:
@@ -139,6 +139,33 @@ class FlameHtmlTests(unittest.TestCase):
                 else:
                     actual = base64.b64decode(load_offset_index(folder, entry, 20, 20))
                     self.assertEqual(gzip.decompress(actual), valid)
+
+    def test_embedded_source_binds_both_elfs_and_covers_each_sequence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            info = dict(schema='etm-paired-timeline/2', traceSha256='a'*64)
+            streams = [dict(elfSha256=letter*64, domain=[0, 4]) for letter in ('b','c')]
+            self.assertIsNone(load_paired_source(folder, info, streams))
+            archive = gzip.compress(pack('<3I', 4, 0x1000, 0x1010))
+            cores = []
+            for i, stream in enumerate(streams):
+                file = f'cpu{i}.bin'
+                (folder/file).write_bytes(archive)
+                cores.append(dict(file=file, elfSha256=stream['elfSha256'], sha256=hashlib.sha256(archive).hexdigest(),
+                                  chunks=[[0, 4, 0, len(archive), 1]]))
+            manifest = dict(schema='etm-paired-source/1', traceSha256='a'*64, files=[], cores=cores)
+            path = folder/'paired-source.json'
+            path.write_text(json.dumps(manifest), encoding='utf-8')
+            source = load_paired_source(folder, info, streams)
+            self.assertEqual(base64.b64decode(source['cores'][1]['archive']), archive)
+            cores[1]['chunks'][0][1] = 3
+            path.write_text(json.dumps(manifest), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, '没有覆盖完整'):
+                load_paired_source(folder, info, streams)
+            cores[1]['elfSha256'] = 'd'*64
+            path.write_text(json.dumps(manifest), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'ELF 与时间线不一致'):
+                load_paired_source(folder, info, streams)
 
     def test_two_tabs_share_range_preserve_cycles_and_default_to_timeline(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -77,6 +77,37 @@ def load_offset_index(folder, entry, trace_bytes, domain):
 
 
 
+def load_paired_source(folder, info, timelines):
+    path = folder / 'paired-source.json'
+    if not path.is_file():
+        return None
+    source = json.loads(path.read_text(encoding='utf-8'))
+    if (info['schema'] != 'etm-paired-timeline/2' or source.get('schema') != 'etm-paired-source/1'
+            or source['traceSha256'] != info['traceSha256']
+            or len(source['cores']) != len(timelines)):
+        raise ValueError('源码索引必须绑定本次双核 trace')
+    for code, timeline in zip(source['cores'], timelines):
+        name = code['file']
+        if Path(name).name != name or name in {'', '.', '..'}:
+            raise ValueError('源码索引必须位于双核记录目录')
+        if code['elfSha256'] != timeline['elfSha256']:
+            raise ValueError('源码索引的 ELF 与时间线不一致')
+        packed = (folder / name).read_bytes()
+        if hashlib.sha256(packed).hexdigest() != code['sha256']:
+            raise ValueError('源码索引的 SHA-256 不匹配')
+        seq = offset = 0
+        for start, end, location, size, count in code['chunks']:
+            if (start != seq or not start < end or location != offset or size <= 0
+                    or not 0 < count <= 16384):
+                raise ValueError('源码索引的执行区间不连续')
+            seq, offset = end, location + size
+        if seq != timeline['domain'][1] or offset != len(packed):
+            raise ValueError('源码索引没有覆盖完整的时间线')
+        code['archive'] = base64.b64encode(packed).decode('ascii')
+    return source
+
+
+
 def export_paired_html(folder, output):
     info = json.loads((folder / 'paired-timeline.json').read_text(encoding='utf-8'))
     cores = info['cores']
@@ -97,7 +128,9 @@ def export_paired_html(folder, output):
     pair_css = (assets / 'paired-flame.css').read_text(encoding='utf-8')
     range_js = (assets / 'linked-trace-range.js').read_text(encoding='utf-8')
     pair_js = (assets / 'paired-flame.js').read_text(encoding='utf-8')
-    payload = escaped_json(dict(info=info, bundles=[compact_bundle(core) for core in data]))
+    source_js = (assets / 'paired-source.js').read_text(encoding='utf-8')
+    source = load_paired_source(folder, info, data)
+    payload = escaped_json(dict(info=info, bundles=[compact_bundle(core) for core in data], source=source))
     title = html.escape(info['name'])
     document = '''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -116,16 +149,29 @@ def export_paired_html(folder, output):
 <section id="host" class="core" aria-label="Host · Cortex-A9 #0"></section>
 <section id="device" class="core" aria-label="Device · Cortex-A9 #1"></section>
 </div>
+<section id="embedded-source" aria-labelledby="source-title" hidden>
+<h2 id="source-title">执行位置与源码</h2>
+<div class="source-grid">
+<article id="code-host" class="source-card">
+<h3>A9 #0 · Host</h3><p class="source-position" role="status"></p>
+<div class="source-code" tabindex="0" aria-label="Host 源码"></div>
+</article>
+<article id="code-device" class="source-card">
+<h3>A9 #1 · Device</h3><p class="source-position" role="status"></p>
+<div class="source-code" tabindex="0" aria-label="Device 源码"></div>
+</article>
+</div>
+</section>
 </main>
 <template id="core-view"><style>''' + viewer_css + '''
 :host{display:block;min-width:0}header{display:flex;align-items:baseline;flex-wrap:wrap;gap:5px 16px;margin:0 0 8px}
 .eyebrow,footer span+span{display:none}h1{font-size:19px;margin:0}p{margin:0}main{box-shadow:none;padding:9px;border-radius:8px}
 .toolbar{align-items:flex-start;gap:10px}#search{width:170px;max-width:100%}#hint{display:none}
-.range{margin:8px 0 6px}#detail{min-height:36px;margin-top:7px;padding:7px 9px}footer{margin-top:5px}
+.range{margin:8px 0 6px}#viewport{overflow-y:hidden}.source-jump{margin-left:auto;padding:3px 8px}#detail{min-height:36px;margin-top:7px;padding:7px 9px}footer{margin-top:5px}
 </style>''' + VIEWER_MARKUP + '''</template>
 <script type="application/json" id="paired-data">''' + payload + '''</script>
-<script>''' + viewer_js + '</script><script>' + range_js + '\n' + pair_js + '</script></body></html>'
+<script>''' + viewer_js + '</script><script>' + range_js + '\n' + source_js + '\n' + pair_js + '</script></body></html>'
     output.write_text(document, encoding='utf-8')
-    return dict(mode='timeline', selfContained=True, paired=True,
+    return dict(mode='timeline', selfContained=True, paired=True, sourceFiles=len(source['files']) if source else 0,
                 cores=[dict(name=core['recordName'], domain=core['domain'], frames=sum(core['rows']))
                        for core in data], phases=info['phases'])

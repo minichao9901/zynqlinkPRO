@@ -1,9 +1,17 @@
 /* Standalone export viewer: embedded data only; never connects to the workbench. */
-async function inflateFlameData(encoded){
+function decodeFlameBase64(encoded){
   const text=atob(encoded),bytes=new Uint8Array(text.length);
   for(let i=0;i<text.length;i++)bytes[i]=text.charCodeAt(i);
+  return bytes;
+}
+
+async function inflateFlameBytes(bytes){
   const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
   return new Response(stream).arrayBuffer();
+}
+
+function inflateFlameData(encoded){
+  return inflateFlameBytes(decodeFlameBase64(encoded));
 }
 
 async function mountFlameViewer(root,bundle,panel,link){
@@ -184,10 +192,37 @@ async function mountFlameViewer(root,bundle,panel,link){
     viewport.scrollTop=0;
     $('detail').textContent=label+' · '+number(start)+' ～ '+number(end-1);
   }
-  function focus(index){cancelDrag();selected=index;const f=frame(index);bounds(f[2],f[3]);viewport.scrollTop=Math.max(0,(f[1]-2)*ROW);$('detail').textContent=describe(index);}
-  function hit(event){const rect=canvas.getBoundingClientRect(),x=event.clientX-rect.left,y=event.clientY-rect.top,depth=Math.floor((y+viewport.scrollTop)/ROW),value=lo+(x-PAD)/(width-2*PAD)*(hi-lo);if(depth<0||depth>=rows.length)return null;const row=rows[depth],at=firstAfter(row,value)-1;if(at<0)return null;const index=indexAt(row,at);return value<frame(index)[3]?index:null;}
+  function focus(index){
+    cancelDrag();selected=index;
+    const f=frame(index);
+    bounds(f[2],f[3]);
+    if(!panel)viewport.scrollTop=Math.max(0,(f[1]-2)*ROW);
+    $('detail').textContent=describe(index);
+    link?.inspect?.(f[2]);
+  }
+  function sequenceAt(event){
+    const x=event.clientX-canvas.getBoundingClientRect().left;
+    return lo+(x-PAD)/(width-2*PAD)*(hi-lo);
+  }
+  function hit(event){const y=event.clientY-canvas.getBoundingClientRect().top,depth=Math.floor((y+viewport.scrollTop)/ROW),value=sequenceAt(event);if(depth<0||depth>=rows.length)return null;const row=rows[depth],at=firstAfter(row,value)-1;if(at<0)return null;const index=indexAt(row,at);return value<frame(index)[3]?index:null;}
   function tooltip(event){const index=hit(event),tip=$('tooltip');if(index===null){tip.hidden=true;return;}tip.textContent=describe(index);tip.hidden=false;tip.style.left=Math.min(window.innerWidth-tip.offsetWidth-12,event.clientX+14)+'px';tip.style.top=Math.max(8,Math.min(window.innerHeight-tip.offsetHeight-12,event.clientY+16))+'px';}
-  function layout(){if(empty)return;const maxHeight=panel?Math.max(192,Math.floor((window.innerHeight-600)/2)):Math.max(240,window.innerHeight-300);viewport.style.height=Math.min((data.depth+(events.length?1:0))*ROW+8,maxHeight)+'px';height=viewport.clientHeight;$('spacer').style.height=(data.depth+(events.length?1:0))*ROW+8+'px';width=viewport.clientWidth;const dpr=window.devicePixelRatio||1;canvas.width=Math.ceil(width*dpr);canvas.height=Math.ceil(height*dpr);canvas.style.width=width+'px';canvas.style.height=height+'px';canvas.style.top=viewport.scrollTop+'px';ctx.setTransform(dpr,0,0,dpr,0,0);schedule();}
+  function layout(){
+    if(empty)return;
+    const contentHeight=(data.depth+(events.length?1:0))*ROW+8;
+    const viewHeight=panel?contentHeight:Math.min(contentHeight,Math.max(240,window.innerHeight-300));
+    viewport.style.height=viewHeight+'px';
+    $('spacer').style.height=contentHeight+'px';
+    height=viewport.clientHeight;
+    width=viewport.clientWidth;
+    const dpr=window.devicePixelRatio||1;
+    canvas.width=Math.ceil(width*dpr);
+    canvas.height=Math.ceil(height*dpr);
+    canvas.style.width=width+'px';
+    canvas.style.height=height+'px';
+    canvas.style.top=viewport.scrollTop+'px';
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    schedule();
+  }
   $('zoom-in').onclick=()=>zoom(.5);$('zoom-out').onclick=()=>zoom(2);$('reset').onclick=reset;$('back').onclick=()=>{
     if(link)link.back();
     else{const previous=history.pop();if(previous)bounds(...previous,false);}
@@ -244,7 +279,10 @@ async function mountFlameViewer(root,bundle,panel,link){
     if(!finished.moved){
       if(finished.button===0){
         selected=hit(event);
-        if(selected!==null)$('detail').textContent=describe(selected);
+        if(selected!==null){
+          $('detail').textContent=describe(selected);
+          link?.inspect?.(Math.floor(sequenceAt(event)));
+        }
       }
       schedule();
     }
@@ -272,6 +310,14 @@ async function mountFlameViewer(root,bundle,panel,link){
   $('next-match').onclick=()=>match(1);$('previous-match').onclick=()=>match(-1);$('search').addEventListener('keydown',e=>{if(e.key==='Enter')match(e.shiftKey?-1:1);});
   viewport.addEventListener('scroll',()=>{canvas.style.top=viewport.scrollTop+'px';$('tooltip').hidden=true;schedule();});window.addEventListener('resize',()=>{cancelDrag();if(data)layout();});
   for(const key of ['timeline','cycles']){const tab=$('tab-'+key);tab.onclick=()=>{if(active!==key)activate(key);};tab.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const next=event.key==='Home'?'timeline':event.key==='End'?'cycles':active==='timeline'?'cycles':'timeline';activate(next);$('tab-'+next).focus();});}
+  if(link?.openSource){
+    const button=document.createElement('button');
+    button.type='button';
+    button.className='source-jump';
+    button.textContent='查看本核源码';
+    button.onclick=link.openSource;
+    root.querySelector('header').append(button);
+  }
   activate('timeline');
   return {jumpTo,showLinkedRange};
 }

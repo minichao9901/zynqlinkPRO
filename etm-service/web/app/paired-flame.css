@@ -13,3 +13,17 @@ h2{font-size:16px;margin:0 0 10px}p{margin:0;color:#aabbd0;font-size:13px;line-h
 #stages button:focus-visible{outline:2px solid #83caff;outline-offset:2px}
 #stages button:disabled{cursor:default;opacity:.55}#selected-stage{margin-top:9px;color:#c0d6f0}
 #overview.brushable{cursor:crosshair;touch-action:none}
+
+[hidden]{display:none!important}
+#embedded-source{margin-top:18px}
+.source-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.source-card{min-width:0;background:#111b2a;border:1px solid #26364c;border-radius:12px;padding:12px;scroll-margin-top:12px}
+.source-card h3{font-size:15px;margin:0 0 5px}.source-position{min-height:20px;overflow-wrap:anywhere;color:#8fc8f4}
+.source-code{position:relative;margin-top:8px;overflow:auto;height:420px;background:#0b1421;border:1px solid #30415a;
+  border-radius:6px;font:12px/1.65 Consolas,"Cascadia Mono",monospace;tab-size:4}
+.code-line{display:flex;align-items:baseline;white-space:pre;min-width:max-content}
+.code-number{min-width:8ch;flex:none;text-align:right;padding-right:13px;color:#7d99b7;user-select:none}
+.code-line code{font:inherit;color:#dce5f2;padding-right:10px}
+.code-line[aria-current=true]{background:#244461;box-shadow:inset 3px 0 #69c6ff}
+.code-line[aria-current=true] .code-number{color:#cde9ff}
+@media(max-width:720px){.source-grid{grid-template-columns:minmax(0,1fr)}}

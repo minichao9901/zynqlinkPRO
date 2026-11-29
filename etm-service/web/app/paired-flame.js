@@ -1,7 +1,8 @@
 (async()=>{
   'use strict';
   const $=id=>document.getElementById(id);
-  const {info,bundles}=JSON.parse($('paired-data').textContent);
+  const {info,bundles,source}=JSON.parse($('paired-data').textContent);
+  const code=mountPairedSources(source);
   const canvas=$('overview'), ctx=canvas.getContext('2d');
   const colors=['#65b8ed','#c396e8','#53cbb4','#edb361','#f08290'];
   const labels=['Host','Device'], trackColors=['#75b9f5','#75dcc9'];
@@ -67,8 +68,11 @@
     buttons.forEach((button,index)=>button.setAttribute('aria-pressed',String(index===i)));
     if(indexes){
       const label=phase?.label||'联动区间';
-      viewers.forEach((viewer,core)=>viewer.showLinkedRange(...indexes[core].sequences(selection),
-                                                           label,history.length>0,clearSelection));
+      viewers.forEach((viewer,core)=>{
+        const [start,end]=indexes[core].sequences(selection);
+        viewer.showLinkedRange(start,end,label,history.length>0,clearSelection);
+        if(code)code.inspect(core,start===end?null:start);
+      });
     }else viewers.forEach((viewer,core)=>viewer.jumpTo(...phase.windows[core],phase.label));
     const label=phase?phase.label+' · '+phase.description:'联动区间';
     status.textContent=label+' · trace 字节 '+fmt(selection[0])+' ～ '+fmt(selection[1]-1);
@@ -101,6 +105,8 @@
   function linkFor(core){
     return {
       range(lo,hi,save){setRange(indexes[core].bytes(lo,hi),{save});},
+      inspect:code?seq=>code.inspect(core,seq):undefined,
+      openSource:code?()=>code.open(core):undefined,
       zoom(factor,seq){
         const width=selection[1]-selection[0];
         const target=Math.max(1,Math.min(info.traceBytes,Math.round(width*factor)));
