@@ -1,7 +1,12 @@
 """Self-contained interactive flame export, shared by Web and offline CLI."""
+import base64
+import gzip
+import hashlib
 import html
+import io
 import json
 import math
+from struct import Struct
 
 from flame_svg import MAX_FRAMES, make_frames
 from trace_cli_paths import backend_root
@@ -110,6 +115,79 @@ def export_html(view, output, start=None, end=None, mode='timeline', weight='rec
         cycle_reason = ''
     data = dict(data, schema='etm-flame-html/2', defaultTab='timeline',
                 views={'timeline': data, 'cycles': cycles}, cycleUnavailableReason=cycle_reason)
+    write_html(data, output)
+    return dict(mode=mode, fromSeq=data['range'][0], toSeq=data['range'][1],
+                frames=len(data['frames']), depth=data['depth'], selfContained=True,
+                tabs=['timeline', 'cycles'], defaultTab='timeline',
+                cyclesAvailable=cycles is not None)
+
+
+def check_compact_frames(payload, rows, name_count, end_seq):
+    frame = Struct('<5I')
+    previous = b''
+    with gzip.GzipFile(fileobj=io.BytesIO(payload)) as stream:
+        for depth, length in enumerate(rows):
+            expected = length * frame.size
+            current = stream.read(expected)
+            if len(current) != expected:
+                raise ValueError('压缩调用段文件不完整')
+            previous_end = 0
+            for name_id, level, start, end, parent in frame.iter_unpack(current):
+                if (name_id >= name_count or level != depth or
+                        not previous_end <= start < end <= end_seq):
+                    raise ValueError('压缩调用段的名称、层级或序号无效')
+                previous_end = end
+                if depth:
+                    if parent >= rows[depth - 1]:
+                        raise ValueError('压缩调用段的父层索引无效')
+                    _, _, parent_start, parent_end, _ = frame.unpack_from(previous, parent * frame.size)
+                    if not parent_start <= start < end <= parent_end:
+                        raise ValueError('压缩调用段超出父调用区间')
+                elif parent != 0xffffffff:
+                    raise ValueError('压缩调用段的根层应无父调用')
+            previous = current
+        if stream.read(1):
+            raise ValueError('压缩调用段文件尺寸与目录不匹配')
+
+
+def export_compact_html(folder, output):
+    """Package a range-decoded full Timeline without expanding instruction records."""
+    info = json.loads((folder / 'ptm-timeline.json').read_text(encoding='utf-8'))
+    if info.get('schema') != 'etm-compact-timeline/1':
+        raise ValueError('紧凑时间线记录版本不支持')
+    rows, domain = info['rows'], info['domain']
+    if (not rows or len(rows) > 256 or any(type(n) is not int or n <= 0 for n in rows)
+            or sum(rows) > 20_000_000):
+        raise ValueError('紧凑时间线的深度或调用段数超出范围')
+    if len(domain) != 2 or domain[0] != 0 or type(domain[1]) is not int or not 0 < domain[1] < 2**32:
+        raise ValueError('紧凑时间线的指令序号范围无效')
+    if any(not isinstance(name, str) or not name for name in info['names']) or not info['names']:
+        raise ValueError('紧凑时间线缺少有效函数名')
+    marks = info['milestones']
+    if (any(not isinstance(m['label'], str) or not 0 <= m['seq'] < domain[1] for m in marks)
+            or any(a['seq'] >= b['seq'] for a, b in zip(marks, marks[1:]))):
+        raise ValueError('紧凑时间线的阶段标记无效')
+    path = folder / 'timeline-frames.gz'
+    if path.stat().st_size > 384_000_000:
+        raise ValueError('压缩调用段文件超出导出大小预算')
+    payload = path.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != info['framesSha256']:
+        raise ValueError('压缩调用段文件的 SHA-256 不匹配')
+    check_compact_frames(payload, rows, len(info['names']), domain[1])
+
+    data = dict(schema='etm-flame-html/compact-1', title='ETM 火焰图', mode='timeline', weight='records',
+                recordName=info['name'], range=[0, domain[1] - 1], domain=domain, depth=len(rows),
+                names=info['names'], rows=rows, compactFrames=base64.b64encode(payload).decode('ascii'),
+                events=info['events'], milestones=marks, elfSha256=info['elfSha256'],
+                traceSha256=info['traceSha256'], counts=dict(instructions=domain[1], events=len(info['events'])))
+    write_html(dict(schema='etm-flame-html/2', recordName=info['name'], range=data['range'],
+                    defaultTab='timeline', views=dict(timeline=data, cycles=None),
+                    cycleUnavailableReason='该 Cortex-A9 PTM 记录未提供周期计数。'), output)
+    return dict(mode='timeline', fromSeq=0, toSeq=domain[1] - 1, frames=sum(rows), depth=len(rows),
+                selfContained=True, milestones=marks)
+
+
+def write_html(data, output):
     assets = backend_root()/'web/app'
     css = (assets/'standalone-flame.css').read_text(encoding='utf-8')
     js = (assets/'standalone-flame.js').read_text(encoding='utf-8')
@@ -123,7 +201,7 @@ def export_html(view, output, start=None, end=None, mode='timeline', weight='rec
 <title>''' + title + ''' · 交互火焰图</title><style>''' + css + '''</style></head><body>
 <header><div class="eyebrow">ETM · 离线交互火焰图</div><h1 id="title"></h1><p id="subtitle"></p></header>
 <main><div class="tabs" role="tablist" aria-label="火焰图视图"><button id="tab-timeline" role="tab" aria-selected="true" aria-controls="flame-panel">Timeline · 执行顺序</button><button id="tab-cycles" role="tab" aria-selected="false" tabindex="-1" aria-controls="flame-panel">周期权重火焰图</button></div>
-<section id="flame-panel" role="tabpanel" aria-labelledby="tab-timeline"><p id="unavailable" role="status" hidden></p><div id="chart-content"><section class="toolbar" aria-label="火焰图控制">
+<section id="flame-panel" role="tabpanel" aria-labelledby="tab-timeline"><nav id="milestones" aria-label="采集阶段" hidden></nav><p id="unavailable" role="status" hidden></p><div id="chart-content"><section class="toolbar" aria-label="火焰图控制">
 <div class="buttons"><button id="zoom-in" title="放大（+）">＋ 放大</button><button id="zoom-out" title="缩小（−）">− 缩小</button><button id="reset" title="完整导出区间（Home）">复位</button><button id="back">上一级</button><button id="focus" disabled>放大选中调用</button></div>
 <div class="search"><input id="search" type="search" placeholder="查找函数，保留其他调用" aria-label="查找函数"><button id="previous-match">上一个</button><button id="next-match">下一个</button><span id="match-count"></span></div>
 </section><div class="range"><span id="range-label"></span><span id="hint">左键拖动框选放大 · Shift＋拖动平移 · 滚轮缩放 · 双击调用段放大</span></div>
@@ -132,7 +210,3 @@ def export_html(view, output, start=None, end=None, mode='timeline', weight='rec
 <footer><span id="stats"></span><span>全部调用数据内嵌，可离线打开。窄调用段放大后可查看，完整调用深度保留。</span></footer></div></section></main>
 <script type="application/json" id="flame-data">''' + payload + '''</script><script>''' + js + '''</script></body></html>'''
     output.write_text(document, encoding='utf-8')
-    return dict(mode=mode, fromSeq=data['range'][0], toSeq=data['range'][1],
-                frames=len(data['frames']), depth=data['depth'], selfContained=True,
-                tabs=['timeline', 'cycles'], defaultTab='timeline',
-                cyclesAvailable=cycles is not None)

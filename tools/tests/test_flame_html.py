@@ -1,7 +1,11 @@
 from copy import deepcopy
+import base64
+import gzip
+import hashlib
 import json
 from pathlib import Path
 import re
+from struct import pack
 import sys
 import tempfile
 import unittest
@@ -9,7 +13,7 @@ from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'etm-service/tools'))
-from flame_html import build_data, export_html
+from flame_html import build_data, export_compact_html, export_html
 from flame_svg import make_frames
 
 
@@ -76,6 +80,29 @@ class FlameHtmlTests(unittest.TestCase):
         self.assertNotIn('<script src=',text);self.assertNotIn('<link ',text)
         self.assertIn("connect-src 'none'",text);self.assertTrue(info['selfContained'])
         self.assertIn('id="zoom-in"',text);self.assertIn('id="reset"',text)
+
+    def test_compact_timeline_preserves_order_and_rejects_an_invalid_parent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            manifest = dict(schema='etm-compact-timeline/1', name='PTM test', domain=[0, 20],
+                            rows=[1, 2], names=['main', 'poll'], elfSha256='1'*64,
+                            traceSha256='2'*64, events=[],
+                            milestones=[dict(seq=2, label='poll', pc='0x100', offset=12)])
+            frames = pack('<15I', 0, 0, 0, 20, 0xffffffff, 1, 1, 2, 4, 0, 1, 1, 8, 9, 0)
+            out = folder/'timeline.html'
+            for raw, valid in ((frames, True), (frames[:-4] + pack('<I', 1), False)):
+                compressed = gzip.compress(raw)
+                (folder/'timeline-frames.gz').write_bytes(compressed)
+                manifest['framesSha256'] = hashlib.sha256(compressed).hexdigest()
+                (folder/'ptm-timeline.json').write_text(json.dumps(manifest), encoding='utf-8')
+                if valid:
+                    self.assertEqual(export_compact_html(folder, out)['frames'], 3)
+                    data = payload(out.read_text(encoding='utf-8'))['views']['timeline']
+                    self.assertEqual(gzip.decompress(base64.b64decode(data['compactFrames'])), frames)
+                    self.assertEqual(data['milestones'], manifest['milestones'])
+                else:
+                    with self.assertRaisesRegex(ValueError, '父层索引'):
+                        export_compact_html(folder, out)
 
     def test_two_tabs_share_range_preserve_cycles_and_default_to_timeline(self):
         with tempfile.TemporaryDirectory() as directory:

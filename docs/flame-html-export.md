@@ -42,3 +42,24 @@ python toolbox.py --runtime <运行目录> page etm download <下载ID> flame.ht
 本轮使用已有H743初始化及单次echo记录，未访问板卡。样例、截图与源码/冻结程序验收见 [交互HTML验收](validation/flame-html-20261102/README.md)。
 
 双标签与框选放大的更新验证见 [双标签HTML交付](validation/flame-tabs-20261102/README.md)。
+
+## 紧凑时间线
+
+研究分支新增 `--compact-timeline`，用于外部解码器已经重建执行顺序和调用栈的记录。
+输出沿用 CLI 的自包含 Timeline HTML。阶段按钮跳转到原始指令序号，窄调用段可放大，
+函数搜索和调用详情读取完整数据。
+
+```powershell
+python -X utf8 toolbox.py trace export --record <目录> --format flame-html --flame-mode timeline --compact-timeline --out timeline.html
+```
+
+输入目录包含 `ptm-timeline.json` 和 `timeline-frames.gz`。清单版本为
+`etm-compact-timeline/1`，包含指令序号域、函数名表、每层的调用段数、阶段标记、
+ELF/原始 trace 的 SHA-256，以及压缩数据的 SHA-256。gzip 数据按层排列，每段依次保存
+五个小端 uint32 字段，分别是函数索引、深度、起始序号、排他结束序号和上一层中的父段索引。
+根层的父索引为 `0xffffffff`。同层按执行顺序排列，相邻调用段可间隔。导出会检查父段范围。
+浏览器内窗口按像素绘制密集区域，放大后按原始调用段命中。
+
+RK7100 实测使用同一份 9,674,384 字节 PTM 记录。Host 的 73,308 段和 Device 的
+1,654,960 段均通过区间、父级与指令计数核对。Chrome 离线打开两份 HTML，验证了阶段跳转、
+搜索、重置及全量序号显示。
