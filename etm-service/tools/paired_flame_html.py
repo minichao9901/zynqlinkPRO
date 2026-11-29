@@ -144,6 +144,7 @@ def export_paired_html(folder, output):
 <p class="basis">总览横轴为 TPIU 字节位置，两条密度栏分别缩放。</p>
 <nav id="stages" aria-label="USBSS 阶段跳转"></nav>
 <p id="selected-stage" role="status">正在载入两核执行流…</p>
+<div class="trace-cursor-row"><output id="overview-cursor" class="trace-cursor" aria-live="polite" hidden></output></div>
 </section>
 <div class="cores">
 <section id="host" class="core" aria-label="Host · Cortex-A9 #0"></section>
@@ -166,6 +167,7 @@ def export_paired_html(folder, output):
 <template id="core-view"><style>''' + viewer_css + '''
 :host{display:block;min-width:0}header{display:flex;align-items:baseline;flex-wrap:wrap;gap:5px 16px;margin:0 0 8px}
 .eyebrow,footer span+span{display:none}h1{font-size:19px;margin:0}p{margin:0}main{box-shadow:none;padding:9px;border-radius:8px}
+.trace-cursor-row{height:18px;margin-bottom:4px}.trace-cursor{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:#64e8ff}.trace-cursor.no-record{color:#ffc47f}
 .toolbar{align-items:flex-start;gap:10px}#search{width:170px;max-width:100%}#hint{display:none}
 .range{margin:8px 0 6px}#viewport{overflow-y:hidden}.source-jump{margin-left:auto;padding:3px 8px}#detail{min-height:36px;margin-top:7px;padding:7px 9px}footer{margin-top:5px}
 </style>''' + VIEWER_MARKUP + '''</template>

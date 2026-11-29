@@ -14,6 +14,22 @@ function inflateFlameData(encoded){
   return inflateFlameBytes(decodeFlameBase64(encoded));
 }
 
+function drawTraceCursor(ctx,x,top,bottom,recorded=true){
+  ctx.save();
+  x=Math.round(x);
+  ctx.lineWidth=4;
+  ctx.strokeStyle='#07101a';
+  ctx.setLineDash(recorded?[]:[5,4]);
+  ctx.beginPath();
+  ctx.moveTo(x,top);
+  ctx.lineTo(x,bottom);
+  ctx.stroke();
+  ctx.lineWidth=2;
+  ctx.strokeStyle=recorded?'#64e8ff':'#ffc47f';
+  ctx.stroke();
+  ctx.restore();
+}
+
 async function mountFlameViewer(root,bundle,panel,link){
   'use strict';
   const $=id=>root.getElementById(id);
@@ -46,7 +62,16 @@ async function mountFlameViewer(root,bundle,panel,link){
   const canvas=$('chart'),ctx=canvas.getContext('2d'),viewport=$('viewport'),ROW=panel?22:28,PAD=6;
   let timeline,full,frames,names,rows,events,colors,unit;
   let lo,hi,width=1,height=1,pending=false,selected=null,drag=null,history=[],matches=[],matchPosition=-1,query='';
-  let resetDomain,empty=false,linkedBack=false;
+  let resetDomain,empty=false,linkedBack=false,traceCursor=null;
+  const cursorLabel=link?document.createElement('output'):null;
+  if(cursorLabel){
+    const cursorRow=document.createElement('div');
+    cursorRow.className='trace-cursor-row';
+    cursorLabel.className='trace-cursor';
+    cursorLabel.hidden=true;
+    cursorRow.append(cursorLabel);
+    root.querySelector('header').after(cursorRow);
+  }
   const number=n=>timeline?'#'+Math.round(n).toLocaleString('en-US'):Number(n.toFixed(3)).toLocaleString('en-US');
   function activate(key){
     cancelDrag();
@@ -136,6 +161,9 @@ async function mountFlameViewer(root,bundle,panel,link){
     }
     if(events.length){const y=data.depth*ROW-top+2;if(y<height&&y+ROW>0){ctx.fillStyle='#f2b85e';for(const e of events){if(e[0]<lo)continue;if(e[0]>=hi)break;ctx.fillRect(PAD+(e[0]-lo)*scale,y,1,ROW-4);}}}
     if(drag&&drag.moved&&!drag.pan){const left=Math.min(drag.x,drag.current),right=Math.max(drag.x,drag.current);ctx.fillStyle='#61baff33';ctx.fillRect(left,0,right-left,height);ctx.strokeStyle='#8accff';ctx.lineWidth=1;ctx.strokeRect(left+.5,.5,right-left,Math.max(0,height-1));}
+    if(traceCursor&&lo<=traceCursor.seq&&traceCursor.seq<=hi){
+      drawTraceCursor(ctx,PAD+(traceCursor.seq-lo)*scale,0,height,traceCursor.recorded);
+    }
     $('range-label').textContent=number(lo)+' → '+number(timeline?hi-1:hi)+' · '+unit;
     $('axis').replaceChildren();for(let i=0;i<=4;i++){const span=document.createElement('span');span.textContent=number(i===4&&timeline?hi-1:lo+(hi-lo)*i/4);span.style.left=(i*25)+'%';span.style.transform=i===4?'translateX(-100%)':i?'translateX(-50%)':'';$('axis').append(span);}
     $('back').disabled=link?!linkedBack:!history.length;$('zoom-out').disabled=link?!link.canZoomOut():hi-lo>=full[1]-full[0];$('zoom-in').disabled=link?!link.canZoomIn():hi-lo<=(timeline?1:(full[1]-full[0])*1e-9);$('focus').disabled=selected===null;
@@ -180,6 +208,21 @@ async function mountFlameViewer(root,bundle,panel,link){
     lo=start;hi=end;
     if(clearSelection||selected===null)$('detail').textContent=label+' · '+number(start)+' ～ '+number(end-1);
     if(wasEmpty)layout();
+    schedule();
+  }
+  function setTraceCursor(cursor){
+    traceCursor=cursor;
+    if(cursorLabel){
+      cursorLabel.hidden=cursor===null;
+      if(cursor){
+        cursorLabel.classList.toggle('no-record',!cursor.recorded);
+        const offset=cursor.offset.toLocaleString('zh-CN');
+        cursorLabel.textContent='光标 · trace 字节 '+offset+' · '+
+          (cursor.recorded?number(cursor.seq):empty?'本核在此位置无指令记录':
+            '本核在此位置无指令记录 · 边界 '+number(cursor.seq));
+        cursorLabel.title=cursorLabel.textContent;
+      }
+    }
     schedule();
   }
   function jumpTo(start,end,label){
@@ -319,7 +362,7 @@ async function mountFlameViewer(root,bundle,panel,link){
     root.querySelector('header').append(button);
   }
   activate('timeline');
-  return {jumpTo,showLinkedRange};
+  return {jumpTo,showLinkedRange,setTraceCursor};
 }
 
 const standaloneData=document.getElementById('flame-data');

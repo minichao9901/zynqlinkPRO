@@ -8,7 +8,7 @@
   const labels=['Host','Device'], trackColors=['#75b9f5','#75dcc9'];
   const fmt=n=>n.toLocaleString('zh-CN');
   const stages=$('stages'), status=$('selected-stage');
-  let viewers=[], indexes=null, brush=null, panOrigin=null;
+  let viewers=[], indexes=null, brush=null, panOrigin=null, cursor=null;
   const buttons=[];
   const left=58, right=14;
   const full={label:'全程',description:'从固件入口到双向传输校验',bytes:[0,info.traceBytes],
@@ -54,6 +54,7 @@
       ctx.fillRect(x(hi),9,x(info.traceBytes)-x(hi),68);
       ctx.strokeStyle=brush?.moved?'#79d1ff':'#e6f0fc';ctx.strokeRect(x(lo),8,Math.max(1,x(hi)-x(lo)),69);
     }
+    if(cursor)drawTraceCursor(ctx,x(cursor.offset),7,80);
     ctx.fillStyle='#9cb2cb';ctx.font='11px "Segoe UI",sans-serif';
     for(let i=0;i<=4;i++){
       ctx.textAlign=i===0?'left':i===4?'right':'center';
@@ -62,20 +63,48 @@
     }
   }
 
+  function drawCursor(){
+    const readout=$('overview-cursor');
+    readout.hidden=cursor===null;
+    if(cursor){
+      const missing=labels.filter((_,i)=>cursor.sequences[i]===null);
+      readout.textContent='光标 · trace 字节 '+fmt(cursor.offset)+
+        (missing.length?' · '+missing.join('、')+' 在此位置无指令记录':'');
+      readout.title=readout.textContent;
+    }
+    viewers.forEach((viewer,i)=>{
+      if(!cursor){viewer.setTraceCursor(null);return;}
+      const seq=cursor.sequences[i];
+      viewer.setTraceCursor({offset:cursor.offset,recorded:seq!==null,
+                             seq:seq??indexes[i].sequences([cursor.offset,cursor.offset])[0]});
+    });
+  }
+
+  function inspect(core,seq){
+    const offset=indexes[core].offsetAt(seq);
+    const sequences=indexes.map((index,i)=>i===core?seq:index.sequenceAtOffset(offset));
+    cursor={offset,sequences};
+    if(code)sequences.forEach((value,i)=>code.inspect(i,value,offset));
+    drawCursor();
+    draw();
+  }
+
   function refresh(clearSelection=false){
     const i=phases.findIndex(phase=>same(phase.bytes,selection));
     const phase=phases[i];
     buttons.forEach((button,index)=>button.setAttribute('aria-pressed',String(index===i)));
+    if(cursor&&(cursor.offset<selection[0]||cursor.offset>=selection[1]))cursor=null;
     if(indexes){
       const label=phase?.label||'联动区间';
       viewers.forEach((viewer,core)=>{
         const [start,end]=indexes[core].sequences(selection);
         viewer.showLinkedRange(start,end,label,history.length>0,clearSelection);
-        if(code)code.inspect(core,start===end?null:start);
+        if(code&&!cursor)code.inspect(core,start===end?null:start);
       });
     }else viewers.forEach((viewer,core)=>viewer.jumpTo(...phase.windows[core],phase.label));
     const label=phase?phase.label+' · '+phase.description:'联动区间';
     status.textContent=label+' · trace 字节 '+fmt(selection[0])+' ～ '+fmt(selection[1]-1);
+    drawCursor();
     draw();
   }
 
@@ -105,10 +134,7 @@
   function linkFor(core){
     return {
       range(lo,hi,save){setRange(indexes[core].bytes(lo,hi),{save});},
-      inspect:code?seq=>{
-        const offset=indexes[core].offsetAt(seq);
-        indexes.forEach((index,i)=>code.inspect(i,i===core?seq:index.sequenceAtOffset(offset),offset));
-      }:undefined,
+      inspect:seq=>inspect(core,seq),
       openSource:code?()=>code.open(core):undefined,
       zoom(factor,seq){
         const width=selection[1]-selection[0];
