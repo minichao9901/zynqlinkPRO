@@ -63,3 +63,18 @@ ELF/原始 trace 的 SHA-256，以及压缩数据的 SHA-256。gzip 数据按层
 RK7100 实测使用同一份 9,674,384 字节 PTM 记录。Host 的 73,308 段和 Device 的
 1,654,960 段均通过区间、父级与指令计数核对。Chrome 离线打开两份 HTML，验证了阶段跳转、
 搜索、重置及全量序号显示。
+
+### 同源双核总览
+
+`--paired-timeline` 从同一份原始 trace 的两份紧凑记录生成一个自包含 HTML。
+总览按共享的 TPIU 字节偏移展示 Host / Device 指令密度和阶段高亮。点击阶段时，两核定位到各自对应的指令序号。
+每个窗格保留独立搜索和缩放，复位返回所选阶段。
+
+```powershell
+python -X utf8 toolbox.py trace export --record <双核目录> --format flame-html --flame-mode timeline --paired-timeline --out dual-core-timeline.html
+```
+
+`paired-timeline.json` 使用 `etm-paired-timeline/1`，绑定两核紧凑记录目录及共同 trace SHA-256，
+存储字节总数、两核等宽密度桶、阶段字节区间、两核对应的半开指令序号区间和总览里程碑。
+导出检查所绑定的 SHA-256、计数以及阶段覆盖。RK7100 在 Chrome 离线验收了初始化、训练、
+枚举、OUT 与 IN 全部五个联动区间、总览色块跳转、两核搜索和窄屏布局。

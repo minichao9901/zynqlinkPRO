@@ -150,8 +150,8 @@ def check_compact_frames(payload, rows, name_count, end_seq):
             raise ValueError('压缩调用段文件尺寸与目录不匹配')
 
 
-def export_compact_html(folder, output):
-    """Package a range-decoded full Timeline without expanding instruction records."""
+def load_compact_timeline(folder):
+    """Load full fit-for-browser Timeline data from the packed range record."""
     info = json.loads((folder / 'ptm-timeline.json').read_text(encoding='utf-8'))
     if info.get('schema') != 'etm-compact-timeline/1':
         raise ValueError('紧凑时间线记录版本不支持')
@@ -180,26 +180,30 @@ def export_compact_html(folder, output):
                 names=info['names'], rows=rows, compactFrames=base64.b64encode(payload).decode('ascii'),
                 events=info['events'], milestones=marks, elfSha256=info['elfSha256'],
                 traceSha256=info['traceSha256'], counts=dict(instructions=domain[1], events=len(info['events'])))
-    write_html(dict(schema='etm-flame-html/2', recordName=info['name'], range=data['range'],
-                    defaultTab='timeline', views=dict(timeline=data, cycles=None),
-                    cycleUnavailableReason='该 Cortex-A9 PTM 记录未提供周期计数。'), output)
-    return dict(mode='timeline', fromSeq=0, toSeq=domain[1] - 1, frames=sum(rows), depth=len(rows),
-                selfContained=True, milestones=marks)
+    return data
 
 
-def write_html(data, output):
-    assets = backend_root()/'web/app'
-    css = (assets/'standalone-flame.css').read_text(encoding='utf-8')
-    js = (assets/'standalone-flame.js').read_text(encoding='utf-8')
+def compact_bundle(data):
+    return dict(schema='etm-flame-html/2', recordName=data['recordName'], range=data['range'],
+                defaultTab='timeline', views=dict(timeline=data, cycles=None),
+                cycleUnavailableReason='该 Cortex-A9 PTM 记录未提供周期计数。')
+
+
+def export_compact_html(folder, output):
+    data = load_compact_timeline(folder)
+    write_html(compact_bundle(data), output)
+    return dict(mode='timeline', fromSeq=0, toSeq=data['range'][1], frames=sum(data['rows']),
+                depth=data['depth'], selfContained=True, milestones=data['milestones'])
+
+
+def escaped_json(data):
     payload = json.dumps(data, ensure_ascii=False, separators=(',', ':'))
-    for char, escaped in [('&', '\\u0026'), ('<', '\\u003c'), ('>', '\\u003e'), ('\u2028', '\\u2028'), ('\u2029', '\\u2029')]:
-        payload = payload.replace(char, escaped)
-    title = html.escape(data['recordName'] or data['title'])
-    document = '''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
-<title>''' + title + ''' · 交互火焰图</title><style>''' + css + '''</style></head><body>
-<header><div class="eyebrow">ETM · 离线交互火焰图</div><h1 id="title"></h1><p id="subtitle"></p></header>
+    for char in ('&', '<', '>', chr(0x2028), chr(0x2029)):
+        payload = payload.replace(char, chr(92) + 'u' + format(ord(char), '04x'))
+    return payload
+
+
+VIEWER_MARKUP = '''<header><div class="eyebrow">ETM · 离线交互火焰图</div><h1 id="title"></h1><p id="subtitle"></p></header>
 <main><div class="tabs" role="tablist" aria-label="火焰图视图"><button id="tab-timeline" role="tab" aria-selected="true" aria-controls="flame-panel">Timeline · 执行顺序</button><button id="tab-cycles" role="tab" aria-selected="false" tabindex="-1" aria-controls="flame-panel">周期权重火焰图</button></div>
 <section id="flame-panel" role="tabpanel" aria-labelledby="tab-timeline"><nav id="milestones" aria-label="采集阶段" hidden></nav><p id="unavailable" role="status" hidden></p><div id="chart-content"><section class="toolbar" aria-label="火焰图控制">
 <div class="buttons"><button id="zoom-in" title="放大（+）">＋ 放大</button><button id="zoom-out" title="缩小（−）">− 缩小</button><button id="reset" title="完整导出区间（Home）">复位</button><button id="back">上一级</button><button id="focus" disabled>放大选中调用</button></div>
@@ -207,6 +211,19 @@ def write_html(data, output):
 </section><div class="range"><span id="range-label"></span><span id="hint">左键拖动框选放大 · Shift＋拖动平移 · 滚轮缩放 · 双击调用段放大</span></div>
 <div id="axis" aria-hidden="true"></div><div id="viewport"><div id="spacer"></div><canvas id="chart" tabindex="0" role="img" aria-label="可缩放的调用火焰图"></canvas></div>
 <div id="tooltip" role="tooltip" hidden></div><section id="detail" aria-live="polite">悬停查看完整函数名和区间；点击保留调用详情。</section>
-<footer><span id="stats"></span><span>全部调用数据内嵌，可离线打开。窄调用段放大后可查看，完整调用深度保留。</span></footer></div></section></main>
+<footer><span id="stats"></span><span>全部调用数据内嵌，可离线打开。窄调用段放大后可查看，完整调用深度保留。</span></footer></div></section></main>'''
+
+
+def write_html(data, output):
+    assets = backend_root()/'web/app'
+    css = (assets/'standalone-flame.css').read_text(encoding='utf-8')
+    js = (assets/'standalone-flame.js').read_text(encoding='utf-8')
+    payload = escaped_json(data)
+    title = html.escape(data['recordName'] or data['title'])
+    document = '''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>''' + title + ''' · 交互火焰图</title><style>''' + css + '''</style></head><body>
+''' + VIEWER_MARKUP + '''
 <script type="application/json" id="flame-data">''' + payload + '''</script><script>''' + js + '''</script></body></html>'''
     output.write_text(document, encoding='utf-8')

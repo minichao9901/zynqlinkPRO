@@ -15,6 +15,7 @@ ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'etm-service/tools'))
 from flame_html import build_data, export_compact_html, export_html
 from flame_svg import make_frames
+from paired_flame_html import check_pair
 
 
 class View:
@@ -103,6 +104,22 @@ class FlameHtmlTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, '父层索引'):
                         export_compact_html(folder, out)
+
+    def test_paired_timeline_validates_shared_capture_and_contiguous_windows(self):
+        pair = dict(schema='etm-paired-timeline/1', traceSha256='1'*64, traceBytes=100,
+                    density=[[6, 14], [4, 5]], markers=[],
+                    phases=[dict(bytes=[0, 40], windows=[[0, 8], [0, 4]]),
+                            dict(bytes=[40, 100], windows=[[8, 20], [4, 9]])])
+        streams = [dict(traceSha256='1'*64, domain=[0, 20]),
+                   dict(traceSha256='1'*64, domain=[0, 9])]
+        check_pair(pair, streams)
+        bad = deepcopy(pair)
+        bad['phases'][1]['windows'][1][0] = 5
+        with self.assertRaisesRegex(ValueError, '指令序号范围必须连续'):
+            check_pair(bad, streams)
+        streams[1]['traceSha256'] = '2'*64
+        with self.assertRaisesRegex(ValueError, '同一份原始 trace'):
+            check_pair(pair, streams)
 
     def test_two_tabs_share_range_preserve_cycles_and_default_to_timeline(self):
         with tempfile.TemporaryDirectory() as directory:

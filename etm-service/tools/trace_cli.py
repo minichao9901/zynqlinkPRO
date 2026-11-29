@@ -659,13 +659,17 @@ def export_command(args):
     if args.start is not None and (args.start < 0 or args.end < args.start):
         raise CliError('导出序号范围无效')
     kind = 'simplified-html' if args.format == 'html' else args.format
-    if getattr(args, 'compact_timeline', False):
+    paired = getattr(args, 'paired_timeline', False)
+    if paired or getattr(args, 'compact_timeline', False):
         if (kind != 'flame-html' or args.flame_mode != 'timeline' or args.flame_weight != 'records' or
                 args.flame_root or args.start is not None or args.readability != 'original'):
             raise CliError('紧凑时间线仅支持完整的 flame-html Timeline 导出')
-        from flame_html import export_compact_html
+        if paired:
+            from paired_flame_html import export_paired_html as export_timeline
+        else:
+            from flame_html import export_compact_html as export_timeline
         with destination(args.out) as temp:
-            result = export_compact_html(folder, temp)
+            result = export_timeline(folder, temp)
         return dict(path=str(args.out.resolve()), format=kind, **result, **fingerprint(args.out))
     if getattr(args,'readability','original')=='learning':
         if kind not in ('simplified','simplified-html'):raise CliError('阅读模式仅支持simplified/html')
@@ -988,8 +992,11 @@ def build_parser():
     p.add_argument('--out', required=True, type=Path);bounds(p);p.set_defaults(func=export_command)
     p.add_argument('--flame-mode',choices=('timeline','aggregate'),default='timeline',help='火焰图模式：timeline按原始执行顺序保留完整调用深度；aggregate按调用权重聚合')
     p.add_argument('--flame-weight',choices=('records','cycles'),default='records',help='仅聚合图的宽度权重；cycles要求所选区间有周期计数')
-    p.add_argument('--compact-timeline', action='store_true',
-                   help='从外部解码记录的 ptm-timeline.json 导出完整的压缩 Timeline HTML')
+    timeline_input = p.add_mutually_exclusive_group()
+    timeline_input.add_argument('--compact-timeline', action='store_true',
+                                help='从 ptm-timeline.json 导出完整的压缩 Timeline HTML')
+    timeline_input.add_argument('--paired-timeline', action='store_true',
+                                help='从 paired-timeline.json 导出带联动阶段的双核 Timeline HTML')
     p.add_argument('--flame-root',default='',help='仅聚合图：原始调用树children索引组成的放大节点路径，例如0.2；空为整棵树')
     p.add_argument('--readability',choices=('original','learning'),default='original',help='learning生成C/HTML阅读投影与序号映射；original保留既有行为')
     p.add_argument('--projection-manifest',type=Path,help='阅读清单新文件；默认<out>.manifest.json')
