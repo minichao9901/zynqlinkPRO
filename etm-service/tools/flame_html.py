@@ -208,7 +208,7 @@ VIEWER_MARKUP = '''<header><div class="eyebrow">ETM · 离线交互火焰图</di
 <section id="flame-panel" role="tabpanel" aria-labelledby="tab-timeline"><nav id="milestones" aria-label="采集阶段" hidden></nav><p id="unavailable" role="status" hidden></p><div id="chart-content"><section class="toolbar" aria-label="火焰图控制">
 <div class="buttons"><button id="zoom-in" title="放大（+）">＋ 放大</button><button id="zoom-out" title="缩小（−）">− 缩小</button><button id="reset" title="完整导出区间（Home）">复位</button><button id="back">上一级</button><button id="focus" disabled>放大选中调用</button></div>
 <div class="search"><input id="search" type="search" placeholder="查找函数，保留其他调用" aria-label="查找函数"><button id="previous-match">上一个</button><button id="next-match">下一个</button><span id="match-count"></span></div>
-</section><div class="range"><span id="range-label"></span><span id="hint">左键拖动框选放大 · Shift＋拖动平移 · 滚轮缩放 · 双击调用段放大</span></div>
+</section><div class="range"><span id="range-label"></span><span id="hint">左键或右键拖动框选放大 · Shift＋左键拖动平移 · 滚轮缩放 · 双击调用段放大</span></div>
 <div id="axis" aria-hidden="true"></div><div id="viewport"><div id="spacer"></div><canvas id="chart" tabindex="0" role="img" aria-label="可缩放的调用火焰图"></canvas></div>
 <div id="tooltip" role="tooltip" hidden></div><section id="detail" aria-live="polite">悬停查看完整函数名和区间；点击保留调用详情。</section>
 <footer><span id="stats"></span><span>全部调用数据内嵌，可离线打开。窄调用段放大后可查看，完整调用深度保留。</span></footer></div></section></main>'''

@@ -220,10 +220,34 @@ async function mountFlameViewer(root,bundle,panel,link){
       }
     }else schedule();
   }
-  canvas.addEventListener('pointerdown',event=>{if(event.button!==0||drag)return;event.preventDefault();canvas.focus();drag={x:localX(event),current:localX(event),lo,hi,pan:link?!event.shiftKey:event.shiftKey,moved:false,pointerId:event.pointerId};canvas.setPointerCapture(event.pointerId);$('tooltip').hidden=true;canvas.classList.toggle('panning',drag.pan);});
+  canvas.addEventListener('contextmenu',event=>event.preventDefault());
+  canvas.addEventListener('pointerdown',event=>{
+    if(drag||(event.button!==0&&event.button!==2))return;
+    event.preventDefault();
+    canvas.focus();
+    const x=localX(event);
+    const pan=event.button===0&&(link?!event.shiftKey:event.shiftKey);
+    drag={x,current:x,lo,hi,pan,moved:false,button:event.button,pointerId:event.pointerId};
+    canvas.setPointerCapture(event.pointerId);
+    $('tooltip').hidden=true;
+    canvas.classList.toggle('panning',pan);
+  });
   canvas.addEventListener('pointermove',event=>{if(!drag){tooltip(event);return;}if(event.pointerId===drag.pointerId)moveDrag(event);});
-  canvas.addEventListener('pointerup',event=>{if(!drag||event.pointerId!==drag.pointerId)return;moveDrag(event);const finished=drag;drag=null;canvas.classList.remove('panning');if(canvas.hasPointerCapture(event.pointerId))canvas.releasePointerCapture(event.pointerId);
-    if(!finished.moved){selected=hit(event);if(selected!==null)$('detail').textContent=describe(selected);schedule();}
+  canvas.addEventListener('pointerup',event=>{
+    if(!drag||event.pointerId!==drag.pointerId)return;
+    if(event.button!==drag.button){cancelDrag();return;}
+    moveDrag(event);
+    const finished=drag;
+    drag=null;
+    canvas.classList.remove('panning');
+    if(canvas.hasPointerCapture(event.pointerId))canvas.releasePointerCapture(event.pointerId);
+    if(!finished.moved){
+      if(finished.button===0){
+        selected=hit(event);
+        if(selected!==null)$('detail').textContent=describe(selected);
+      }
+      schedule();
+    }
     else if(finished.pan){
       if(link)link.finishPan(true);
       else if(history.length<500&&(lo!==finished.lo||hi!==finished.hi))history.push([finished.lo,finished.hi]);

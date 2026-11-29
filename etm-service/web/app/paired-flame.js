@@ -153,11 +153,13 @@
     brush.end=offsetAt(event,true);
     if(Math.abs(event.clientX-brush.x)>3)brush.moved=true;
   }
+  canvas.addEventListener('contextmenu',event=>{if(indexes)event.preventDefault();});
   canvas.addEventListener('pointerdown',event=>{
-    if(viewers.length!==2||brush||event.button!==0)return;
+    if(viewers.length!==2||brush||(event.button!==0&&!(indexes&&event.button===2)))return;
+    if(event.button===2)event.preventDefault();
     const offset=offsetAt(event,false);
     if(offset===null)return;
-    brush={id:event.pointerId,x:event.clientX,start:offset,end:offset,moved:false};
+    brush={id:event.pointerId,button:event.button,x:event.clientX,start:offset,end:offset,moved:false};
     canvas.setPointerCapture(event.pointerId);
   });
   canvas.addEventListener('pointermove',event=>{
@@ -167,6 +169,7 @@
   });
   canvas.addEventListener('pointerup',event=>{
     if(!brush||brush.id!==event.pointerId)return;
+    if(event.button!==brush.button){cancelBrush(event);return;}
     updateBrush(event);
     const finished=brush;
     brush=null;
@@ -175,6 +178,7 @@
       setRange(normalizedBrush(finished),{anchor:true,clear:true});
       return;
     }
+    if(finished.button!==0){draw();return;}
     const offset=Math.min(info.traceBytes-1,Math.floor(finished.start));
     const index=info.phases.findIndex(phase=>offset<phase.bytes[1]);
     if(index>=0)select(index+1);
