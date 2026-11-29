@@ -1,6 +1,7 @@
 /* Resolve per-core instruction sequence to the embedded ELF/source snapshot. */
 function mountPairedSources(source){
   if(!source)return null;
+  const hasExecutionFlags=source.schema==='etm-paired-source/2';
   const section=document.getElementById('embedded-source');
   section.hidden=false;
   const panes=['code-host','code-device'].map((id,i)=>{
@@ -31,15 +32,17 @@ function mountPairedSources(source){
     const pending=inflateFlameBytes(pane.archive.subarray(offset,offset+bytes)).then(buffer=>{
       if(buffer.byteLength!==count*12)throw new Error('源码索引块长度不符');
       const rows=new Uint32Array(buffer);
+      const lastNotExecuted=hasExecutionFlags?new Uint8Array(count):null;
       let seq=begin;
       for(let i=0;i<rows.length;i+=3){
-        const width=rows[i];
+        const width=hasExecutionFlags?rows[i]&0x7fffffff:rows[i];
+        if(lastNotExecuted)lastNotExecuted[i/3]=rows[i]>>>31;
         if(!width)throw new Error('源码索引含空执行区间');
         rows[i]=seq;
         seq+=width;
       }
       if(seq!==end)throw new Error('源码索引块未覆盖所声明区间');
-      return rows;
+      return {rows,lastNotExecuted};
     });
     pane.cache.set(index,pending);
     if(pane.cache.size>6)pane.cache.delete(pane.cache.keys().next().value);
@@ -50,10 +53,11 @@ function mountPairedSources(source){
     const {chunks,lines,assembly}=pane.core;
     const chunk=upperBound(chunks.length,seq,i=>chunks[i][0])-1;
     if(chunk<0||seq>=chunks[chunk][1])throw new Error('指令序号超出源码索引');
-    const rows=await block(pane,chunk);
+    const {rows,lastNotExecuted}=await block(pane,chunk);
     const range=(upperBound(rows.length/3,seq,i=>rows[i*3])-1)*3;
     const [begin,start,end]=rows.subarray(range,range+3);
     const count=(rows[range+3]??chunks[chunk][1])-begin;
+    const executionNote=lastNotExecuted?.[range/3]&&seq===begin+count-1?' · 指令未执行':'';
     const first=upperBound(assembly.length,start-1,i=>assembly[i][0]);
     const advance=seq-begin;
     const maybe=assembly[first+advance]?.[0];
@@ -64,12 +68,12 @@ function mountPairedSources(source){
     const caption='#'+seq.toLocaleString('en-US')+' · '+(exact?'PC ':'区间起点 PC ')+'0x'+pc.toString(16);
     if(location&&pc<location[1]){
       const file=source.files[location[2]],line=location[3];
-      return {key:'source/'+location[2],line:line-1,caption:caption+' · '+file.path+':'+line,
+      return {key:'source/'+location[2],line:line-1,caption:caption+' · '+file.path+':'+line+executionNote,
               render:()=>file.text.split(/\r?\n/).map((text,i)=>[i+1,text])};
     }
     const row=upperBound(assembly.length,pc,i=>assembly[i][0])-1;
     return {key:'assembly',line:assembly[row]?.[0]===pc?row:null,
-            caption:caption+' · ELF 反汇编',
+            caption:caption+' · ELF 反汇编'+executionNote,
             render:()=>assembly.map(([address,text])=>['0x'+address.toString(16),text])};
   }
 

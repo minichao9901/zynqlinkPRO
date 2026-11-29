@@ -240,14 +240,35 @@ async function mountFlameViewer(root,bundle,panel,link){
     const f=frame(index);
     bounds(f[2],f[3]);
     if(!panel)viewport.scrollTop=Math.max(0,(f[1]-2)*ROW);
-    $('detail').textContent=describe(index);
+    $('detail').textContent=describeSelection(index,f[2]);
     link?.inspect?.(f[2]);
   }
   function sequenceAt(event){
     const x=event.clientX-canvas.getBoundingClientRect().left;
     return lo+(x-PAD)/(width-2*PAD)*(hi-lo);
   }
-  function hit(event){const y=event.clientY-canvas.getBoundingClientRect().top,depth=Math.floor((y+viewport.scrollTop)/ROW),value=sequenceAt(event);if(depth<0||depth>=rows.length)return null;const row=rows[depth],at=firstAfter(row,value)-1;if(at<0)return null;const index=indexAt(row,at);return value<frame(index)[3]?index:null;}
+  function frameAt(depth,sequence){
+    const row=rows[depth];
+    if(!row)return null;
+    const at=firstAfter(row,sequence)-1;
+    if(at<0)return null;
+    const index=indexAt(row,at);
+    return sequence<frame(index)[3]?index:null;
+  }
+  function hit(event){
+    const y=event.clientY-canvas.getBoundingClientRect().top;
+    return frameAt(Math.floor((y+viewport.scrollTop)/ROW),sequenceAt(event));
+  }
+  function describeSelection(index,sequence){
+    const detail=describe(index);
+    if(!link)return detail;
+    const selectedDepth=frame(index)[1];
+    for(let depth=rows.length-1;depth>selectedDepth;depth--){
+      const leaf=frameAt(depth,sequence);
+      if(leaf!==null)return detail+'\n光标处指令所在函数 · '+names[frame(leaf)[0]];
+    }
+    return detail;
+  }
   function tooltip(event){const index=hit(event),tip=$('tooltip');if(index===null){tip.hidden=true;return;}tip.textContent=describe(index);tip.hidden=false;tip.style.left=Math.min(window.innerWidth-tip.offsetWidth-12,event.clientX+14)+'px';tip.style.top=Math.max(8,Math.min(window.innerHeight-tip.offsetHeight-12,event.clientY+16))+'px';}
   function layout(){
     if(empty)return;
@@ -323,8 +344,9 @@ async function mountFlameViewer(root,bundle,panel,link){
       if(finished.button===0){
         selected=hit(event);
         if(selected!==null){
-          $('detail').textContent=describe(selected);
-          link?.inspect?.(Math.floor(sequenceAt(event)));
+          const sequence=Math.floor(sequenceAt(event));
+          $('detail').textContent=describeSelection(selected,sequence);
+          link?.inspect?.(sequence);
         }
       }
       schedule();

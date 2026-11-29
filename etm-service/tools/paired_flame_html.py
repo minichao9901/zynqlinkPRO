@@ -82,7 +82,7 @@ def load_paired_source(folder, info, timelines):
     if not path.is_file():
         return None
     source = json.loads(path.read_text(encoding='utf-8'))
-    if (info['schema'] != 'etm-paired-timeline/2' or source.get('schema') != 'etm-paired-source/1'
+    if (info['schema'] != 'etm-paired-timeline/2' or source.get('schema') not in {'etm-paired-source/1', 'etm-paired-source/2'}
             or source['traceSha256'] != info['traceSha256']
             or len(source['cores']) != len(timelines)):
         raise ValueError('源码索引必须绑定本次双核 trace')
