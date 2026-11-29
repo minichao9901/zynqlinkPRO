@@ -15,7 +15,7 @@ ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'etm-service/tools'))
 from flame_html import build_data, export_compact_html, export_html
 from flame_svg import make_frames
-from paired_flame_html import check_pair
+from paired_flame_html import check_pair, load_offset_index
 
 
 class View:
@@ -120,6 +120,25 @@ class FlameHtmlTests(unittest.TestCase):
         streams[1]['traceSha256'] = '2'*64
         with self.assertRaisesRegex(ValueError, '同一份原始 trace'):
             check_pair(pair, streams)
+
+    def test_shared_offset_index_rejects_unordered_or_incomplete_boundaries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            entry = dict(file='cpu-offsets.gz', entries=3)
+            # The first core instruction appears at byte 4, and several share byte 9.
+            valid = pack('<6I', 4, 0, 5, 6, 11, 14)
+            cases = [(valid, None), (pack('<6I', 4, 0, 0, 6, 16, 14), '必须递增'),
+                     (pack('<6I', 4, 0, 5, 6, 11, 13), '覆盖到')]
+            for raw, message in cases:
+                payload = gzip.compress(raw)
+                (folder/entry['file']).write_bytes(payload)
+                entry['sha256'] = hashlib.sha256(payload).hexdigest()
+                if message:
+                    with self.assertRaisesRegex(ValueError, message):
+                        load_offset_index(folder, entry, 20, 20)
+                else:
+                    actual = base64.b64decode(load_offset_index(folder, entry, 20, 20))
+                    self.assertEqual(gzip.decompress(actual), valid)
 
     def test_two_tabs_share_range_preserve_cycles_and_default_to_timeline(self):
         with tempfile.TemporaryDirectory() as directory:

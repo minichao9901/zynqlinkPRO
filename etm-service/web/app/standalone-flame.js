@@ -1,5 +1,12 @@
 /* Standalone export viewer: embedded data only; never connects to the workbench. */
-async function mountFlameViewer(root,bundle,panel){
+async function inflateFlameData(encoded){
+  const text=atob(encoded),bytes=new Uint8Array(text.length);
+  for(let i=0;i<text.length;i++)bytes[i]=text.charCodeAt(i);
+  const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Response(stream).arrayBuffer();
+}
+
+async function mountFlameViewer(root,bundle,panel,link){
   'use strict';
   const $=id=>root.getElementById(id);
   const views=bundle.views||{timeline:bundle},states=new Map();let active=null,data;
@@ -7,10 +14,7 @@ async function mountFlameViewer(root,bundle,panel){
   let packed=null, rowDirectory=[];
   if(compact){
     try{
-      const text=atob(compact), bytes=new Uint8Array(text.length);
-      for(let i=0;i<text.length;i++)bytes[i]=text.charCodeAt(i);
-      const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-      const buffer=await new Response(stream).arrayBuffer();
+      const buffer=await inflateFlameData(compact);
       let start=0;
       rowDirectory=views.timeline.rows.map(length=>{const row={start,length};start+=length;return row;});
       if(buffer.byteLength!==start*20)throw new Error('时间线数据长度不匹配');
@@ -31,10 +35,10 @@ async function mountFlameViewer(root,bundle,panel){
     return [packed[base],depth,packed[base+2],packed[base+3],
       depth&&parent!==0xffffffff?rowDirectory[depth-1].start+parent:null];
   }
-  const canvas=$('chart'),ctx=canvas.getContext('2d'),viewport=$('viewport'),ROW=panel?24:28,PAD=6;
+  const canvas=$('chart'),ctx=canvas.getContext('2d'),viewport=$('viewport'),ROW=panel?22:28,PAD=6;
   let timeline,full,frames,names,rows,events,colors,unit;
   let lo,hi,width=1,height=1,pending=false,selected=null,drag=null,history=[],matches=[],matchPosition=-1,query='';
-  let resetDomain;
+  let resetDomain,empty=false,linkedBack=false;
   const number=n=>timeline?'#'+Math.round(n).toLocaleString('en-US'):Number(n.toFixed(3)).toLocaleString('en-US');
   function activate(key){
     cancelDrag();
@@ -101,7 +105,7 @@ async function mountFlameViewer(root,bundle,panel){
   function firstAfter(row,value){let a=0,b=row.length;while(a<b){const m=(a+b)>>>1;if(frameStart(indexAt(row,m))<=value)a=m+1;else b=m;}return a;}
   function describe(index){const f=frame(index),path=[];for(let at=index;at!==null;at=frame(at)[4])path.push(names[frame(at)[0]]);return names[f[0]]+'\n'+(timeline?number(f[2])+' ～ '+number(f[3]-1):unit+' '+number(f[3]-f[2]))+' · 第 '+(f[1]+1)+' 层\n'+path.reverse().join(' → ');}
   function schedule(){if(!pending){pending=true;requestAnimationFrame(draw);}}
-  function draw(){pending=false;if(!data)return;ctx.clearRect(0,0,width,height);const scale=(width-2*PAD)/(hi-lo),top=viewport.scrollTop;
+  function draw(){pending=false;if(!data||empty)return;ctx.clearRect(0,0,width,height);const scale=(width-2*PAD)/(hi-lo),top=viewport.scrollTop;
     const first=Math.max(0,Math.floor(top/ROW)),last=Math.min(data.depth,Math.ceil((top+height)/ROW));
     for(let depth=first;depth<last;depth++){
       const row=rows[depth],begin=Math.max(0,firstAfter(row,lo)-1),y=depth*ROW-top+2;
@@ -126,11 +130,50 @@ async function mountFlameViewer(root,bundle,panel){
     if(drag&&drag.moved&&!drag.pan){const left=Math.min(drag.x,drag.current),right=Math.max(drag.x,drag.current);ctx.fillStyle='#61baff33';ctx.fillRect(left,0,right-left,height);ctx.strokeStyle='#8accff';ctx.lineWidth=1;ctx.strokeRect(left+.5,.5,right-left,Math.max(0,height-1));}
     $('range-label').textContent=number(lo)+' → '+number(timeline?hi-1:hi)+' · '+unit;
     $('axis').replaceChildren();for(let i=0;i<=4;i++){const span=document.createElement('span');span.textContent=number(i===4&&timeline?hi-1:lo+(hi-lo)*i/4);span.style.left=(i*25)+'%';span.style.transform=i===4?'translateX(-100%)':i?'translateX(-50%)':'';$('axis').append(span);}
-    $('back').disabled=!history.length;$('zoom-out').disabled=hi-lo>=full[1]-full[0];$('zoom-in').disabled=hi-lo<=(timeline?1:(full[1]-full[0])*1e-9);$('focus').disabled=selected===null;
+    $('back').disabled=link?!linkedBack:!history.length;$('zoom-out').disabled=link?!link.canZoomOut():hi-lo>=full[1]-full[0];$('zoom-in').disabled=link?!link.canZoomIn():hi-lo<=(timeline?1:(full[1]-full[0])*1e-9);$('focus').disabled=selected===null;
   }
-  function bounds(a,b,remember=true){const total=full[1]-full[0],minimum=timeline?1:Math.max(total*1e-9,Number.EPSILON),span=Math.min(total,Math.max(minimum,b-a));a=Math.max(full[0],Math.min(a,full[1]-span));if(remember&&history.length<500&&(a!==lo||a+span!==hi))history.push([lo,hi]);lo=a;hi=a+span;schedule();}
-  function zoom(factor,ratio=.5){cancelDrag();const at=lo+ratio*(hi-lo),span=(hi-lo)*factor;bounds(at-span*ratio,at+span*(1-ratio));}
-  function reset(){cancelDrag();bounds(...resetDomain);viewport.scrollTop=0;}
+  function bounds(a,b,remember=true){
+    const total=full[1]-full[0],minimum=timeline?1:Math.max(total*1e-9,Number.EPSILON);
+    const span=Math.min(total,Math.max(minimum,b-a));
+    a=Math.max(full[0],Math.min(a,full[1]-span));
+    if(link){link.range(a,a+span,remember);return;}
+    if(remember&&history.length<500&&(a!==lo||a+span!==hi))history.push([lo,hi]);
+    lo=a;hi=a+span;schedule();
+  }
+  function zoom(factor,ratio=.5){
+    cancelDrag();
+    const at=lo+ratio*(hi-lo);
+    if(link){link.zoom(factor,at);return;}
+    const span=(hi-lo)*factor;
+    bounds(at-span*ratio,at+span*(1-ratio));
+  }
+  function reset(){
+    cancelDrag();
+    if(link)link.reset();
+    else bounds(...resetDomain);
+    viewport.scrollTop=0;
+  }
+
+  function showLinkedRange(start,end,label,canGoBack,clearSelection){
+    const wasEmpty=empty;
+    empty=start===end;
+    linkedBack=canGoBack;
+    $('chart-content').hidden=empty;
+    $('unavailable').hidden=!empty;
+    $('tooltip').hidden=true;
+    if(clearSelection){
+      selected=null;
+      viewport.scrollTop=0;
+    }
+    if(empty){
+      $('unavailable').textContent='所选 trace 区间无本核指令记录';
+      return;
+    }
+    lo=start;hi=end;
+    if(clearSelection||selected===null)$('detail').textContent=label+' · '+number(start)+' ～ '+number(end-1);
+    if(wasEmpty)layout();
+    schedule();
+  }
   function jumpTo(start,end,label){
     cancelDrag();
     resetDomain=[start,end];
@@ -144,21 +187,57 @@ async function mountFlameViewer(root,bundle,panel){
   function focus(index){cancelDrag();selected=index;const f=frame(index);bounds(f[2],f[3]);viewport.scrollTop=Math.max(0,(f[1]-2)*ROW);$('detail').textContent=describe(index);}
   function hit(event){const rect=canvas.getBoundingClientRect(),x=event.clientX-rect.left,y=event.clientY-rect.top,depth=Math.floor((y+viewport.scrollTop)/ROW),value=lo+(x-PAD)/(width-2*PAD)*(hi-lo);if(depth<0||depth>=rows.length)return null;const row=rows[depth],at=firstAfter(row,value)-1;if(at<0)return null;const index=indexAt(row,at);return value<frame(index)[3]?index:null;}
   function tooltip(event){const index=hit(event),tip=$('tooltip');if(index===null){tip.hidden=true;return;}tip.textContent=describe(index);tip.hidden=false;tip.style.left=Math.min(window.innerWidth-tip.offsetWidth-12,event.clientX+14)+'px';tip.style.top=Math.max(8,Math.min(window.innerHeight-tip.offsetHeight-12,event.clientY+16))+'px';}
-  function layout(){const maxHeight=Math.max(panel?270:240,window.innerHeight-(panel?510:300));viewport.style.height=Math.min((data.depth+(events.length?1:0))*ROW+8,maxHeight)+'px';height=viewport.clientHeight;$('spacer').style.height=(data.depth+(events.length?1:0))*ROW+8+'px';width=viewport.clientWidth;const dpr=window.devicePixelRatio||1;canvas.width=Math.ceil(width*dpr);canvas.height=Math.ceil(height*dpr);canvas.style.width=width+'px';canvas.style.height=height+'px';canvas.style.top=viewport.scrollTop+'px';ctx.setTransform(dpr,0,0,dpr,0,0);schedule();}
-  $('zoom-in').onclick=()=>zoom(.5);$('zoom-out').onclick=()=>zoom(2);$('reset').onclick=reset;$('back').onclick=()=>{const previous=history.pop();if(previous)bounds(...previous,false);};$('focus').onclick=()=>{if(selected!==null)focus(selected);};
+  function layout(){if(empty)return;const maxHeight=panel?Math.max(192,Math.floor((window.innerHeight-600)/2)):Math.max(240,window.innerHeight-300);viewport.style.height=Math.min((data.depth+(events.length?1:0))*ROW+8,maxHeight)+'px';height=viewport.clientHeight;$('spacer').style.height=(data.depth+(events.length?1:0))*ROW+8+'px';width=viewport.clientWidth;const dpr=window.devicePixelRatio||1;canvas.width=Math.ceil(width*dpr);canvas.height=Math.ceil(height*dpr);canvas.style.width=width+'px';canvas.style.height=height+'px';canvas.style.top=viewport.scrollTop+'px';ctx.setTransform(dpr,0,0,dpr,0,0);schedule();}
+  $('zoom-in').onclick=()=>zoom(.5);$('zoom-out').onclick=()=>zoom(2);$('reset').onclick=reset;$('back').onclick=()=>{
+    if(link)link.back();
+    else{const previous=history.pop();if(previous)bounds(...previous,false);}
+  };$('focus').onclick=()=>{if(selected!==null)focus(selected);};
   canvas.addEventListener('wheel',event=>{event.preventDefault();const x=event.clientX-canvas.getBoundingClientRect().left;zoom(Math.exp(Math.max(-1,Math.min(1,event.deltaY*.002))),Math.max(0,Math.min(1,(x-PAD)/(width-2*PAD))));},{passive:false});
   const localX=event=>Math.max(PAD,Math.min(width-PAD,event.clientX-canvas.getBoundingClientRect().left));
-  function cancelDrag(){if(!drag)return;const previous=drag;drag=null;canvas.classList.remove('panning');if(previous.pan)bounds(previous.lo,previous.hi,false);if(canvas.hasPointerCapture(previous.pointerId))canvas.releasePointerCapture(previous.pointerId);schedule();}
-  canvas.addEventListener('pointerdown',event=>{if(event.button!==0||drag)return;event.preventDefault();canvas.focus();drag={x:localX(event),current:localX(event),lo,hi,pan:event.shiftKey,moved:false,pointerId:event.pointerId};canvas.setPointerCapture(event.pointerId);$('tooltip').hidden=true;canvas.classList.toggle('panning',drag.pan);});
-  canvas.addEventListener('pointermove',event=>{if(!drag){tooltip(event);return;}if(event.pointerId!==drag.pointerId)return;drag.current=localX(event);const dx=drag.current-drag.x;if(Math.abs(dx)>4)drag.moved=true;if(drag.moved&&drag.pan){const shift=dx/(width-2*PAD)*(drag.hi-drag.lo);bounds(drag.lo-shift,drag.hi-shift,false);}else schedule();});
-  canvas.addEventListener('pointerup',event=>{if(!drag||event.pointerId!==drag.pointerId)return;drag.current=localX(event);if(Math.abs(drag.current-drag.x)>4)drag.moved=true;const finished=drag;drag=null;canvas.classList.remove('panning');if(canvas.hasPointerCapture(event.pointerId))canvas.releasePointerCapture(event.pointerId);
+  function cancelDrag(){
+    if(!drag)return;
+    const previous=drag;drag=null;canvas.classList.remove('panning');
+    if(previous.pan){
+      if(link&&previous.moved)link.finishPan(false);
+      else if(!link)bounds(previous.lo,previous.hi,false);
+    }
+    if(canvas.hasPointerCapture(previous.pointerId))canvas.releasePointerCapture(previous.pointerId);
+    schedule();
+  }
+  function moveDrag(event){
+    drag.current=localX(event);
+    const dx=drag.current-drag.x;
+    if(!drag.moved&&Math.abs(dx)>4){
+      drag.moved=true;
+      if(link&&drag.pan)link.beginPan();
+    }
+    if(drag.moved&&drag.pan){
+      const fraction=dx/(width-2*PAD);
+      if(link)link.pan(fraction);
+      else{
+        const shift=fraction*(drag.hi-drag.lo);
+        bounds(drag.lo-shift,drag.hi-shift,false);
+      }
+    }else schedule();
+  }
+  canvas.addEventListener('pointerdown',event=>{if(event.button!==0||drag)return;event.preventDefault();canvas.focus();drag={x:localX(event),current:localX(event),lo,hi,pan:link?!event.shiftKey:event.shiftKey,moved:false,pointerId:event.pointerId};canvas.setPointerCapture(event.pointerId);$('tooltip').hidden=true;canvas.classList.toggle('panning',drag.pan);});
+  canvas.addEventListener('pointermove',event=>{if(!drag){tooltip(event);return;}if(event.pointerId===drag.pointerId)moveDrag(event);});
+  canvas.addEventListener('pointerup',event=>{if(!drag||event.pointerId!==drag.pointerId)return;moveDrag(event);const finished=drag;drag=null;canvas.classList.remove('panning');if(canvas.hasPointerCapture(event.pointerId))canvas.releasePointerCapture(event.pointerId);
     if(!finished.moved){selected=hit(event);if(selected!==null)$('detail').textContent=describe(selected);schedule();}
-    else if(finished.pan){if(history.length<500&&(lo!==finished.lo||hi!==finished.hi))history.push([finished.lo,finished.hi]);schedule();}
+    else if(finished.pan){
+      if(link)link.finishPan(true);
+      else if(history.length<500&&(lo!==finished.lo||hi!==finished.hi))history.push([finished.lo,finished.hi]);
+      schedule();
+    }
     else{const toValue=x=>finished.lo+(x-PAD)/(width-2*PAD)*(finished.hi-finished.lo);let a=toValue(Math.min(finished.x,finished.current)),b=toValue(Math.max(finished.x,finished.current));if(timeline){a=Math.floor(a);b=Math.ceil(b);}bounds(a,b);}
   });
   canvas.addEventListener('pointercancel',cancelDrag);canvas.addEventListener('lostpointercapture',cancelDrag);canvas.addEventListener('pointerleave',()=>{$('tooltip').hidden=true;});
   canvas.addEventListener('dblclick',event=>{const index=hit(event);if(index===null)reset();else focus(index);});
-  canvas.addEventListener('keydown',event=>{let handled=true;if(['+','='].includes(event.key))zoom(.5);else if(['-','_'].includes(event.key))zoom(2);else if(event.key==='Home')reset();else if(event.key==='ArrowLeft')bounds(lo-(hi-lo)*.2,hi-(hi-lo)*.2);else if(event.key==='ArrowRight')bounds(lo+(hi-lo)*.2,hi+(hi-lo)*.2);else if(event.key==='Escape'){cancelDrag();selected=null;$('tooltip').hidden=true;schedule();}else handled=false;if(handled)event.preventDefault();});
+  canvas.addEventListener('keydown',event=>{let handled=true;if(['+','='].includes(event.key))zoom(.5);else if(['-','_'].includes(event.key))zoom(2);else if(event.key==='Home')reset();else if(event.key==='ArrowLeft'||event.key==='ArrowRight'){
+    const fraction=event.key==='ArrowLeft'?-.2:.2;
+    if(link)link.shift(fraction);
+    else bounds(lo+(hi-lo)*fraction,hi+(hi-lo)*fraction);
+  }else if(event.key==='Escape'){cancelDrag();selected=null;$('tooltip').hidden=true;schedule();}else handled=false;if(handled)event.preventDefault();});
   $('search').addEventListener('input',()=>{query=$('search').value.toLocaleLowerCase().trim();matches=[];if(query){
     const matchesName=names.map(name=>name.toLocaleLowerCase().includes(query));
     if(packed){
@@ -170,7 +249,7 @@ async function mountFlameViewer(root,bundle,panel){
   viewport.addEventListener('scroll',()=>{canvas.style.top=viewport.scrollTop+'px';$('tooltip').hidden=true;schedule();});window.addEventListener('resize',()=>{cancelDrag();if(data)layout();});
   for(const key of ['timeline','cycles']){const tab=$('tab-'+key);tab.onclick=()=>{if(active!==key)activate(key);};tab.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const next=event.key==='Home'?'timeline':event.key==='End'?'cycles':active==='timeline'?'cycles':'timeline';activate(next);$('tab-'+next).focus();});}
   activate('timeline');
-  return {jumpTo};
+  return {jumpTo,showLinkedRange};
 }
 
 const standaloneData=document.getElementById('flame-data');
