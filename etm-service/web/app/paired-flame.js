@@ -105,7 +105,10 @@
   function linkFor(core){
     return {
       range(lo,hi,save){setRange(indexes[core].bytes(lo,hi),{save});},
-      inspect:code?seq=>code.inspect(core,seq):undefined,
+      inspect:code?seq=>{
+        const offset=indexes[core].offsetAt(seq);
+        indexes.forEach((index,i)=>code.inspect(i,i===core?seq:index.sequenceAtOffset(offset),offset));
+      }:undefined,
       openSource:code?()=>code.open(core):undefined,
       zoom(factor,seq){
         const width=selection[1]-selection[0];

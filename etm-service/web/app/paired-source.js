@@ -99,23 +99,28 @@ function mountPairedSources(source){
     }
   }
 
-  function inspect(core,seq){
+  function inspect(core,seq,offset=null){
     const pane=panes[core],revision=++pane.revision;
+    const prefix=offset===null?'':'trace 字节 '+offset.toLocaleString('zh-CN')+' · ';
     clearTimeout(pane.timer);
-    if(seq===null){
+    if(offset!==null||seq===null){
       pane.active?.removeAttribute('aria-current');
-      pane.active=pane.key=null;
-      pane.position.textContent='所选区间无本核指令记录';
+      pane.active=null;
+    }
+    if(seq===null){
+      pane.key=null;
+      pane.position.textContent=prefix+(offset===null?'所选区间无本核指令记录':'本核在此位置无指令记录');
       pane.listing.replaceChildren();
       return;
     }
+    if(offset!==null)pane.position.textContent=prefix+'正在定位…';
     pane.timer=setTimeout(async()=>{
       try{
         const result=await locate(pane,seq);
-        if(pane.revision===revision)show(pane,result);
+        if(pane.revision===revision)show(pane,{...result,caption:prefix+result.caption});
       }catch(error){
         if(pane.revision===revision){
-          pane.position.textContent='源码定位失败 · '+error.message;
+          pane.position.textContent=prefix+'源码定位失败 · '+error.message;
           pane.active=pane.key=null;
           pane.listing.replaceChildren();
         }

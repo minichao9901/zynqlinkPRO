@@ -20,6 +20,10 @@ async function loadTraceRangeIndex(encoded) {
 
   return {
     offsetAt,
+    sequenceAtOffset(offset){
+      const index=bound(offset,0);
+      return index<length-1&&points[index*2]===offset?points[index*2+1]:null;
+    },
     sequences([start,end]){
       return [points[bound(start,0)*2+1],points[bound(end,0)*2+1]];
     },
