@@ -14,6 +14,14 @@
 
 J7 使用[固定 QSPI 目录](../prebuilt/qspi-release/README.md)。只更新探针镜像时，把验收通过的 BOOT、配套 bit/ELF、辅助程序和清单一起提交并推送到 `main` 的 `prebuilt/qspi-release/`。Pages 链接始终指向该目录，本机 Web 手册和 CLI 使用本机仓库同一路径，用户更新仓库即可选用新镜像。单独更新镜像无需再发布 Pages 或重打 Windows 包。
 
+## 冻结后的使用与恢复
+
+日常使用保留完整的 `zynq-etm-bridge/` 便携目录和其中的 `data/records/`。可以把该目录移出源码工作树，双击 EXE 启动。ETM 离线查询和导出也可通过 EXE 的 `--trace-cli` 执行。重新下载便携包时，从原目录迁移个人记录。[Windows v1.3.16 Release](https://github.com/minichao9901/zynqlinkPRO/releases/tag/v1.3.16)
+
+执行手册里的 CLI 命令、给探针临时加载 bit/ELF 或恢复 QSPI 时，从 GitHub 重新克隆 `main`，按[工具链依赖](dependencies.md)准备系统 Python 和对应工具。独立便携版可通过 `--workspace <仓库路径>` 启用可执行手册；J7 临时加载与 QSPI 镜像分别使用[正式 RAM 配对](../prebuilt/release-20261106/README.md)和[固定 QSPI 包](../prebuilt/qspi-release/README.md)。
+
+2026-12-06 从工作树外的便携目录复核 v1.3.16。1,892 个包内文件通过清单哈希验证；在 PATH 无 Python 和 Node.js 的条件下，本机服务启动、F103ZE/H743 离线导入和解码、Web 与 CLI 火焰图导出一致性均通过。线上 Pages 显示 v1.3.16，正式 ZIP 摘要与本机 ZIP 一致。J7 两个配对的离线预检通过，板测范围沿用各镜像的历史报告。
+
 ## v1.3.16 发布验收
 
 2026-11-18（上海时间）。调试器 RTT 支持键盘和粘贴输入，自动等待控制块初始化并持续刷新。构建源码和标签为 `283ad0c54f84b88aca3f88f69c4040af46dd979d`，Pages 静态提交为 `7b312e6f266bb0978e60b025135cb86d8c60e664`。固定 EXE 和公开 Pages 均通过浏览器模拟目标回归。ZL-263 实板待验。 [验收记录](validation/workbench-v1316-debugger-rtt-20261118/README.md)
